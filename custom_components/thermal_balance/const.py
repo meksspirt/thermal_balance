@@ -13,6 +13,7 @@ CONF_EXTERNAL_WALLS_FRACTION: Final = "external_walls_fraction"
 CONF_AC_MAX_COOLING: Final = "ac_max_cooling"
 CONF_AC_AIRFLOW: Final = "ac_airflow"
 CONF_USE_EMPIRICAL_HLC: Final = "use_empirical_hlc"
+CONF_INTERNAL_HEAT_GAIN: Final = "internal_heat_gain"
 
 CONF_SENSOR_T_IN: Final = "sensor_t_in"
 CONF_SENSOR_T_OUT: Final = "sensor_t_out"
@@ -46,6 +47,7 @@ DEFAULT_EXTERNAL_WALLS_FRACTION: Final = 0.25
 DEFAULT_AC_MAX_COOLING: Final = 3350.0
 DEFAULT_AC_AIRFLOW: Final = 370.0  # m³/h (from Cooper&Hunter spec 210/320/370/480)
 DEFAULT_USE_EMPIRICAL_HLC: Final = False
+DEFAULT_INTERNAL_HEAT_GAIN: Final = 0.0
 DEFAULT_ILLUMINANCE_THRESHOLD: Final = 150.0
 DEFAULT_ELECTRICITY_RATE: Final = 4.32
 DEFAULT_CURRENCY_SYMBOL: Final = "₴"
@@ -80,9 +82,11 @@ SENSOR_TIME_TO_1DEG: Final = "time_to_1deg"
 SENSOR_DAILY_THERMAL_BALANCE: Final = "daily_thermal_balance"
 SENSOR_NET_THERMAL_BALANCE: Final = "net_thermal_balance"
 SENSOR_TOTAL_HEAT_ABSORBED: Final = "total_heat_absorbed"
+SENSOR_TOTAL_HEAT_LOST: Final = "total_heat_lost"
 SENSOR_AC_THERMAL_ENERGY_TOTAL: Final = "ac_thermal_energy_total"
 SENSOR_AC_CONDENSATION_RATE: Final = "ac_condensation_rate"
 SENSOR_EMPIRICAL_K_FACTOR: Final = "empirical_k_factor"
+SENSOR_TEMP_CHANGE_RATE: Final = "temp_change_rate"
 SENSOR_EQUILIBRIUM_TEMPERATURE: Final = "equilibrium_temperature"
 SENSOR_REQUIRED_AC_POWER: Final = "required_ac_power"
 

@@ -41,8 +41,10 @@ from .const import (
     SENSOR_NET_THERMAL_BALANCE,
     SENSOR_REQUIRED_AC_POWER,
     SENSOR_SHADING_DAILY_SAVINGS,
+    SENSOR_TEMP_CHANGE_RATE,
     SENSOR_TIME_TO_1DEG,
     SENSOR_TOTAL_HEAT_ABSORBED,
+    SENSOR_TOTAL_HEAT_LOST,
 )
 from .coordinator import ThermalBalanceCoordinator
 
@@ -104,7 +106,7 @@ SENSOR_TYPES: tuple[ThermalBalanceSensorEntityDescription, ...] = (
         translation_key=SENSOR_DAILY_THERMAL_BALANCE,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.TOTAL,
+        state_class=None,
         is_restorable=True,
         suggested_display_precision=3,
     ),
@@ -113,7 +115,7 @@ SENSOR_TYPES: tuple[ThermalBalanceSensorEntityDescription, ...] = (
         translation_key=SENSOR_NET_THERMAL_BALANCE,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.TOTAL,
+        state_class=None,
         is_restorable=True,
         suggested_display_precision=3,
     ),
@@ -122,7 +124,16 @@ SENSOR_TYPES: tuple[ThermalBalanceSensorEntityDescription, ...] = (
         translation_key=SENSOR_TOTAL_HEAT_ABSORBED,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.TOTAL,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        is_restorable=True,
+        suggested_display_precision=3,
+    ),
+    ThermalBalanceSensorEntityDescription(
+        key=SENSOR_TOTAL_HEAT_LOST,
+        translation_key=SENSOR_TOTAL_HEAT_LOST,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
         is_restorable=True,
         suggested_display_precision=3,
     ),
@@ -151,6 +162,16 @@ SENSOR_TYPES: tuple[ThermalBalanceSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
         is_restorable=True,
+        suggested_display_precision=2,
+    ),
+    ThermalBalanceSensorEntityDescription(
+        key=SENSOR_TEMP_CHANGE_RATE,
+        translation_key=SENSOR_TEMP_CHANGE_RATE,
+        native_unit_of_measurement="°C/h",
+        device_class=None,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
         suggested_display_precision=2,
     ),
     ThermalBalanceSensorEntityDescription(
@@ -258,7 +279,7 @@ class ThermalBalanceSensor(CoordinatorEntity[ThermalBalanceCoordinator], Restore
         """Handle entity addition to Home Assistant."""
         await super().async_added_to_hass()
 
-        if self.entity_description.is_restorable:
+        if self.entity_description.is_restorable and not getattr(self.coordinator, "_storage_loaded", False):
             last_state = await self.async_get_last_state()
             if last_state is not None and last_state.state not in ("unknown", "unavailable"):
                 try:
@@ -277,24 +298,45 @@ class ThermalBalanceSensor(CoordinatorEntity[ThermalBalanceCoordinator], Restore
 
                     if self.entity_description.key == SENSOR_TOTAL_HEAT_ABSORBED:
                         self.coordinator.total_heat_absorbed = restored_val
+                    elif self.entity_description.key == SENSOR_TOTAL_HEAT_LOST:
+                        self.coordinator.total_heat_lost = restored_val
                     elif self.entity_description.key == SENSOR_AC_THERMAL_ENERGY_TOTAL:
                         self.coordinator.ac_thermal_energy_total = restored_val
                     elif self.entity_description.key == SENSOR_EMPIRICAL_K_FACTOR:
                         self.coordinator.empirical_k_val = restored_val
+                        if last_state.attributes and "samples_count" in last_state.attributes:
+                            try:
+                                restored_samples = max(0, int(last_state.attributes["samples_count"]))
+                                self.coordinator._k_samples_count = restored_samples
+                            except (ValueError, TypeError):
+                                pass
+                        if self.coordinator.use_empirical_hlc and self.coordinator._k_samples_count >= 5:
+                            self.coordinator.hlc_closed = self.coordinator.empirical_k_val
                     elif self.entity_description.key == SENSOR_DAILY_THERMAL_BALANCE:
                         if is_same_day and last_state.attributes:
                             if "daily_heat_absorbed" in last_state.attributes:
                                 self.coordinator.daily_heat_absorbed = float(last_state.attributes["daily_heat_absorbed"])
+                            if "daily_heat_lost" in last_state.attributes:
+                                self.coordinator.daily_heat_lost = float(last_state.attributes["daily_heat_lost"])
                             if "daily_ac_thermal_energy" in last_state.attributes:
                                 self.coordinator.daily_ac_thermal_energy = float(last_state.attributes["daily_ac_thermal_energy"])
+                            if "daily_ac_heating_energy" in last_state.attributes:
+                                self.coordinator.daily_ac_heating_energy = float(last_state.attributes["daily_ac_heating_energy"])
                             if "daily_ac_elec_kwh" in last_state.attributes:
                                 self.coordinator.daily_ac_elec_kwh = float(last_state.attributes["daily_ac_elec_kwh"])
                             if "daily_shading_heat_saved_kwh" in last_state.attributes:
                                 self.coordinator.daily_shading_heat_saved_kwh = float(last_state.attributes["daily_shading_heat_saved_kwh"])
+                            if "daily_shading_saved_elec_kwh" in last_state.attributes:
+                                self.coordinator.daily_shading_saved_elec_kwh = float(last_state.attributes["daily_shading_saved_elec_kwh"])
+                            elif "daily_shading_heat_saved_kwh" in last_state.attributes:
+                                self.coordinator.daily_shading_saved_elec_kwh = float(last_state.attributes["daily_shading_heat_saved_kwh"]) / 3.2
                         else:
                             _LOGGER.debug("Daily thermal balance from previous day discarded on boot")
 
                     _LOGGER.debug("Restored %s = %f", self.entity_description.key, restored_val)
-                    self.coordinator.recalculate()
+                    if not self.coordinator._unavailable_mandatory_sensors:
+                        self.coordinator.recalculate()
+                    else:
+                        self.coordinator.data[self.entity_description.key] = restored_val
                 except (ValueError, TypeError):
                     pass

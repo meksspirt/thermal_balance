@@ -140,6 +140,7 @@ class TestThermalBalanceConfigFlow(unittest.TestCase):
         self.assertEqual(step3["reason"], "reconfigure_successful")
         self.assertEqual(step3["data"][CONF_ROOM_AREA], 22.0)
         self.assertEqual(step3["data"][CONF_AC_MAX_COOLING], 4000.0)
+        self.assertEqual(step3["options"], {})
 
 
 if __name__ == "__main__":

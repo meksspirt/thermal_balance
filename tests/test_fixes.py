@@ -241,6 +241,13 @@ class TestThermalBalanceBugFixes(unittest.TestCase):
         # With solar radiation entering, reduction must be positive
         self.assertGreater(attrs["potential_heat_reduction_w"], 0.0)
 
+        # With external shutters closed (g=0.0), potential_heat_reduction_w must still be > 0 via p_solar_incident_w
+        self.coordinator.curtain_type = "external"
+        self.coordinator.curtains_closed = True
+        self.coordinator.recalculate()
+        attrs_ext = sensor.extra_state_attributes
+        self.assertGreater(attrs_ext["potential_heat_reduction_w"], 0.0)
+
     def test_quality_scale_entity_translations_and_no_attr_name(self) -> None:
         """Quality Scale: Test that entities do not hardcode names and define translation_keys."""
         from custom_components.thermal_balance.button import (
@@ -420,6 +427,53 @@ class TestThermalBalanceBugFixes(unittest.TestCase):
         tb_mod._FRONTEND_REGISTERED = False
         asyncio.run(_async_register_frontend(self.hass))
         self.assertTrue(tb_mod._FRONTEND_REGISTERED)
+
+    def test_phase2_sensor_classes_advice_card_map_and_no_duplicate_www(self) -> None:
+        """Verify Phase 2 energy state classes, open-window advice, card SENSOR_MAP, and duplicate removal."""
+        from homeassistant.components.sensor import SensorStateClass
+        from custom_components.thermal_balance.const import (
+            SENSOR_DAILY_THERMAL_BALANCE,
+            SENSOR_EMPIRICAL_K_FACTOR,
+            SENSOR_NET_THERMAL_BALANCE,
+            SENSOR_TEMP_CHANGE_RATE,
+            SENSOR_TOTAL_HEAT_ABSORBED,
+            SENSOR_TOTAL_HEAT_LOST,
+        )
+        from custom_components.thermal_balance.sensor import SENSOR_TYPES
+
+        by_key = {d.key: d for d in SENSOR_TYPES}
+        self.assertIsNone(by_key[SENSOR_DAILY_THERMAL_BALANCE].state_class)
+        self.assertIsNone(by_key[SENSOR_NET_THERMAL_BALANCE].state_class)
+        self.assertEqual(by_key[SENSOR_TOTAL_HEAT_ABSORBED].state_class, SensorStateClass.TOTAL_INCREASING)
+        self.assertEqual(by_key[SENSOR_TOTAL_HEAT_LOST].state_class, SensorStateClass.TOTAL_INCREASING)
+        self.assertFalse(by_key[SENSOR_TEMP_CHANGE_RATE].entity_registry_enabled_default)
+
+        # Volatile dT/dt and storage attributes moved out of empirical_k_factor onto temp_change_rate
+        self.coordinator.recalculate()
+        k_attrs = self.coordinator.extra_attributes[SENSOR_EMPIRICAL_K_FACTOR]
+        self.assertNotIn("dt_dt_c_per_h", k_attrs)
+        self.assertNotIn("p_storage_w", k_attrs)
+        self.assertIn("dt_dt_c_per_h", self.coordinator.extra_attributes[SENSOR_TEMP_CHANGE_RATE])
+
+        # Open window binary sensor gives heating-specific advice when outdoor is colder in heating mode
+        open_win_desc = next(d for d in BINARY_SENSOR_TYPES if d.key == BINARY_SENSOR_RECOMMEND_OPEN_WINDOW)
+        open_win_sensor = ThermalBalanceBinarySensor(self.coordinator, open_win_desc, self.entry)
+        self.coordinator.hvac_mode = HVAC_MODE_HEATING
+        self.coordinator.t_in_val = 19.5
+        self.coordinator.t_out_val = 2.0
+        self.coordinator.recalculate()
+        self.assertFalse(open_win_sensor.is_on)
+        self.assertIn("Heating mode", open_win_sensor.extra_state_attributes["advice"])
+
+        # Lovelace card SENSOR_MAP matches HA entity IDs and www duplicate is removed
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        card_path = os.path.join(repo_root, "custom_components", "thermal_balance", "thermal-balance-card.js")
+        dup_path = os.path.join(repo_root, "www", "thermal_balance", "thermal-balance-card.js")
+        with open(card_path, encoding="utf-8") as f:
+            card_js = f.read()
+        self.assertIn("_open_window_recommended", card_js)
+        self.assertIn("_close_curtains_recommended", card_js)
+        self.assertFalse(os.path.exists(dup_path))
 
 
 if __name__ == "__main__":

@@ -151,6 +151,9 @@ class MockHomeAssistant:
         from unittest.mock import AsyncMock
         self.http = MagicMock()
         self.http.async_register_static_paths = AsyncMock()
+        self.is_running = True
+        self.bus = MagicMock()
+        self.bus.async_listen_once = MagicMock(return_value=lambda: None)
 
     async def async_add_executor_job(self, target: Callable[..., Any], *args: Any) -> Any:
         return target(*args)
@@ -203,6 +206,7 @@ def setup_mock_homeassistant() -> None:
     ha_const.Platform = Platform
     ha_const.SUN_EVENT_SUNRISE = "sunrise"
     ha_const.SUN_EVENT_SUNSET = "sunset"
+    ha_const.EVENT_HOMEASSISTANT_STARTED = "homeassistant_started"
 
     class MockUnitOfEnergy(StrEnum):
         KILO_WATT_HOUR = "kWh"
@@ -258,6 +262,7 @@ def setup_mock_homeassistant() -> None:
     ha_helpers_entity_platform = ModuleType("homeassistant.helpers.entity_platform")
     ha_helpers_entity_platform.AddEntitiesCallback = Callable
     ha_helpers_restore_state = ModuleType("homeassistant.helpers.restore_state")
+    ha_helpers_storage = ModuleType("homeassistant.helpers.storage")
     ha_helpers_update_coordinator = ModuleType("homeassistant.helpers.update_coordinator")
 
     class MockDeviceInfo:
@@ -273,6 +278,21 @@ def setup_mock_homeassistant() -> None:
             return getattr(self, "_mock_last_state", None)
 
     ha_helpers_restore_state.RestoreEntity = MockRestoreEntity
+
+    class MockStore:
+        def __init__(self, hass: Any, version: int, key: str) -> None:
+            self.hass = hass
+            self.version = version
+            self.key = key
+            self._data: Any = None
+
+        async def async_load(self) -> Any:
+            return self._data
+
+        async def async_save(self, data: Any) -> None:
+            self._data = data
+
+    ha_helpers_storage.Store = MockStore
 
     class MockCoordinatorEntity:
         def __init__(self, coordinator: Any = None) -> None:
@@ -371,6 +391,7 @@ def setup_mock_homeassistant() -> None:
         icon: str | None = None
         entity_category: Any = None
         translation_key: str | None = None
+        entity_registry_enabled_default: bool = True
 
     class MockSensorEntity:
         @property
@@ -513,8 +534,17 @@ def setup_mock_homeassistant() -> None:
         def async_abort(self, *, reason: str, description_placeholders: dict[str, str] | None = None) -> dict[str, Any]:
             return {"type": "abort", "reason": reason}
 
-        def async_update_reload_and_abort(self, entry: Any, data: dict[str, Any], reason: str) -> dict[str, Any]:
-            return {"type": "abort", "reason": reason, "data": data}
+        def async_update_reload_and_abort(
+            self,
+            entry: Any,
+            data: dict[str, Any],
+            reason: str,
+            options: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            res: dict[str, Any] = {"type": "abort", "reason": reason, "data": data}
+            if options is not None:
+                res["options"] = options
+            return res
 
     class BaseOptionsFlow:
         def __init__(self, config_entry: Any = None) -> None:
@@ -627,6 +657,7 @@ def setup_mock_homeassistant() -> None:
     sys.modules["homeassistant.helpers.entity"] = ha_helpers_entity
     sys.modules["homeassistant.helpers.entity_platform"] = ha_helpers_entity_platform
     sys.modules["homeassistant.helpers.restore_state"] = ha_helpers_restore_state
+    sys.modules["homeassistant.helpers.storage"] = ha_helpers_storage
     sys.modules["homeassistant.helpers.update_coordinator"] = ha_helpers_update_coordinator
     sys.modules["homeassistant.components"] = ha_components
     sys.modules["homeassistant.components.frontend"] = ha_components_frontend

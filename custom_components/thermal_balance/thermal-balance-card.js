@@ -185,10 +185,10 @@ const TRANSLATIONS = {
 
 const SENSOR_MAP = {
   heat_gain: ['_instant_heat_gain', '_heat_gain', '_solar_heat_gain'],
-  ac_cooling: ['_ac_heat_output', '_ac_cooling', '_heat_output'],
+  ac_cooling: ['_hvac_thermal_output', '_ac_heat_output', '_ac_cooling', '_heat_output'],
   net_balance: ['_instant_net_balance', '_net_balance'],
   ac_cop: ['_ac_carnot_cop', '_ac_cop', '_carnot_cop'],
-  time_to_1c: ['_time_to_1deg', '_time_to_1_c', '_time_to_1'],
+  time_to_1c: ['_time_to_1degc', '_time_to_1deg', '_time_to_1_c', '_time_to_1'],
   daily_balance: ['_daily_thermal_balance', '_daily_balance'],
   total_balance: ['_net_thermal_balance', '_total_balance'],
   heat_absorbed: ['_total_heat_absorbed', '_heat_absorbed'],
@@ -197,8 +197,8 @@ const SENSOR_MAP = {
   empirical_k_factor: ['_empirical_k_factor', '_empirical_room_k_factor', '_k_factor'],
   ac_cost: ['_ac_energy_cost', '_energy_cost'],
   daily_savings: ['_shading_daily_savings', '_daily_savings'],
-  rec_open_window: ['_recommend_open_window'],
-  rec_close_curtains: ['_recommend_close_curtains'],
+  rec_open_window: ['_open_window_recommended', '_recommend_open_window'],
+  rec_close_curtains: ['_close_curtains_recommended', '_recommend_close_curtains'],
 };
 
 function escapeHtml(str) {

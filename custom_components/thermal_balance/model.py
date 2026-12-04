@@ -110,6 +110,9 @@ class ThermodynamicInputs:
     has_wind_speed: bool = False
     has_wind_dir: bool = False
     has_sun_position: bool = False
+    internal_heat_gain: float = 0.0
+    t_comfort_target: float = 23.0
+    cloud_coverage_pct: float | None = None
 
 
 @dataclass
@@ -172,6 +175,8 @@ class ThermalCalculationResult:
     p_required_hvac: float = 0.0
     is_capacity_insufficient: bool = False
     p_loss: float = 0.0
+    p_solar_incident: float = 0.0
+    p_internal: float = 0.0
 
 
 def calculate_ac_performance(
@@ -204,13 +209,25 @@ def calculate_ac_performance(
             is_heating=inputs.is_heating,
         )
 
+    # Subtract indoor blower / standby electronics overhead before applying compressor COP
+    p_compressor = max(0.0, inputs.ac_power - 25.0)
+
     if inputs.is_heating:
         # Heating mode (Heat pump / reverse cycle)
-        # COP for heating: Carnot COP = (T_in + 273.15) / (max(1.0, T_in - T_out) + 1.0)
-        temp_delta = max(1.0, inputs.t_in - inputs.t_out)
-        cop_carnot_h = (inputs.t_in + 273.15) / (temp_delta + 1.0)
-        cop_model_h = max(1.2, min(5.5, cop_carnot_h * 0.38))
-        p_heating_model = inputs.ac_power * cop_model_h
+        # Account for heat-exchanger coil pinch (+12K condenser, -8K evaporator -> +20K total lift)
+        t_cond_k = inputs.t_in + 273.15 + 12.0
+        delta_t_lift = max(12.0, (inputs.t_in - inputs.t_out) + 20.0)
+        cop_carnot_h = t_cond_k / delta_t_lift
+
+        # Frost / defrost penalty in humid freezing zone (-5°C .. +5°C, RH_out >= 75%)
+        frost_factor = 1.0
+        if -5.0 <= inputs.t_out <= 5.0 and inputs.rh_out >= 75.0:
+            temp_weight = max(0.0, 1.0 - abs(inputs.t_out - 1.0) / 6.0)
+            rh_weight = min(1.0, (inputs.rh_out - 75.0) / 25.0)
+            frost_factor = 1.0 - 0.12 * temp_weight * rh_weight
+
+        cop_model_h = max(1.2, min(5.5, cop_carnot_h * 0.45 * frost_factor))
+        p_heating_model = p_compressor * cop_model_h
 
         if air_mass_flow > 0:
             delta_h_model = p_heating_model / (1000.0 * air_mass_flow)
@@ -223,7 +240,8 @@ def calculate_ac_performance(
         if inputs.has_t_ac_exit and inputs.t_ac_exit is not None:
             t_ac_exit = inputs.t_ac_exit
             delta_t_ac = max(0.0, t_ac_exit - inputs.t_in)
-            h_exit_measured = calculate_enthalpy(t_ac_exit, inputs.rh_in)
+            # Sensible heating conserves humidity ratio w_in (no moisture added)
+            h_exit_measured = 1.006 * t_ac_exit + w_in * (2501.0 + 1.86 * t_ac_exit)
             delta_h = max(0.0, h_exit_measured - h_in_kj_kg)
             p_heating_raw = air_mass_flow * delta_h * 1000.0
         else:
@@ -254,9 +272,12 @@ def calculate_ac_performance(
         )
 
     # Cooling mode
-    cop_carnot = (inputs.t_in + 273.15) / (abs(inputs.t_out - inputs.t_in) + 1.0)
-    cop_model = max(1.0, min(5.0, cop_carnot * 0.35))
-    p_cooling_model = inputs.ac_power * cop_model
+    # Account for coil pinch (-10K evaporator, +10K condenser -> +20K lift) without abs()
+    t_evap_k = inputs.t_in + 273.15 - 10.0
+    delta_t_lift = max(12.0, (inputs.t_out - inputs.t_in) + 20.0)
+    cop_carnot = t_evap_k / delta_t_lift
+    cop_model = max(1.0, min(5.0, cop_carnot * 0.38))
+    p_cooling_model = p_compressor * cop_model
 
     if air_mass_flow > 0:
         delta_h_model = p_cooling_model / (1000.0 * air_mass_flow)
@@ -269,7 +290,9 @@ def calculate_ac_performance(
     if inputs.has_t_ac_exit and inputs.t_ac_exit is not None:
         t_ac_exit = inputs.t_ac_exit
         delta_t_ac = max(0.0, inputs.t_in - t_ac_exit)
-        h_exit_measured = calculate_enthalpy(t_ac_exit, inputs.rh_in)
+        # Cooled discharge air cannot gain moisture and approaches saturation (~95% RH)
+        w_exit = min(w_in, calculate_humidity_ratio(t_ac_exit, 95.0))
+        h_exit_measured = 1.006 * t_ac_exit + w_exit * (2501.0 + 1.86 * t_ac_exit)
         delta_h = max(0.0, h_in_kj_kg - h_exit_measured)
         p_cooling_raw = air_mass_flow * delta_h * 1000.0
     else:
@@ -346,6 +369,7 @@ def calculate_solar_radiation(
     sun_elevation_deg: float,
     sun_azimuth_deg: float,
     has_sun_position: bool,
+    cloud_coverage_pct: float | None = None,
 ) -> tuple[float, float, float, float | None, float, bool]:
     """Calculate solar power incident on a vertical window decomposing direct beam and diffuse radiation.
 
@@ -385,7 +409,27 @@ def calculate_solar_radiation(
     if sun_elevation_deg < 2.0 or solar_irradiance < 50.0:
         kd = 1.0  # Entirely diffuse under low sun elevation or heavy cloud overcast
     else:
-        kd = max(0.15, min(1.0, 0.15 + 0.15 * (1.0 - sin_elev)))
+        # Erbs (1982) clearness-index diffuse fraction correlation
+        i_ext = 1361.0 * sin_elev
+        kt = max(0.0, min(1.0, solar_irradiance / max(1.0, i_ext)))
+        if kt <= 0.22:
+            kd_erbs = 1.0 - 0.09 * kt
+        elif kt <= 0.80:
+            kd_erbs = (
+                0.9511
+                - 0.1604 * kt
+                + 4.388 * (kt ** 2)
+                - 16.638 * (kt ** 3)
+                + 12.336 * (kt ** 4)
+            )
+        else:
+            kd_erbs = 0.165
+        kd = max(0.15, min(1.0, kd_erbs))
+
+        if cloud_coverage_pct is not None:
+            cloud_frac = max(0.0, min(100.0, cloud_coverage_pct)) / 100.0
+            kd_cloud = 0.15 + 0.85 * (cloud_frac ** 2)
+            kd = max(kd, min(1.0, kd_cloud))
 
     i_diffuse_horiz = solar_irradiance * kd
     i_beam_horiz = max(0.0, solar_irradiance - i_diffuse_horiz)
@@ -429,6 +473,7 @@ def calculate_dynamic_k_factor(
     dt_dt_c_per_h: float,
     hlc_theoretical: float,
     is_heating: bool = False,
+    p_internal: float = 0.0,
 ) -> tuple[float | None, float, float]:
     """Calculate dynamic instant K-factor (HLC) with thermal inertia storage rate correction.
 
@@ -444,14 +489,11 @@ def calculate_dynamic_k_factor(
     # c_total is in W·h/K, dt_dt is in °C/h -> W·h/K * K/h = W
     p_storage = c_total * dt_dt_c_per_h
 
-    if is_heating:
-        # In heating mode: C_total * dT/dt = P_wall + P_solar + P_heating
-        # Transmission loss magnitude: |P_wall| = P_heating + P_solar - P_storage
-        p_wall_dynamic = p_hvac + p_solar - p_storage
-    else:
-        # In cooling mode: C_total * dT/dt = P_wall + P_solar - P_cooling_sensible
-        # Heat entering through walls: P_wall = P_cooling_sensible - P_solar + P_storage
-        p_wall_dynamic = p_hvac - p_solar + p_storage
+    # Unified energy balance valid for active heating, active cooling, and passive drift (p_hvac == 0)
+    # C_total * dT/dt = P_wall_signed + P_solar + P_internal + P_hvac_signed
+    p_hvac_signed = p_hvac if is_heating else -p_hvac
+    p_wall_signed = p_storage - p_solar - p_internal - p_hvac_signed
+    p_wall_dynamic = -p_wall_signed if (t_out < t_in) else p_wall_signed
 
     if p_wall_dynamic <= 0.0:
         return None, p_storage, p_wall_dynamic
@@ -470,10 +512,11 @@ def calculate_equilibrium_temperature(
     t_out: float,
     p_solar: float,
     hlc_total: float,
+    p_internal: float = 0.0,
 ) -> float:
     """Calculate passive equilibrium room temperature (°C) without HVAC."""
     effective_hlc = max(0.5, hlc_total)
-    return t_out + (p_solar / effective_hlc)
+    return t_out + ((p_solar + p_internal) / effective_hlc)
 
 
 def calculate_required_hvac_power(
@@ -482,13 +525,14 @@ def calculate_required_hvac_power(
     p_solar: float,
     hlc_total: float,
     is_heating: bool = False,
+    p_internal: float = 0.0,
 ) -> float:
     """Calculate required thermal power (W) to maintain target comfort temperature."""
     effective_hlc = max(0.5, hlc_total)
     if is_heating:
-        p_req = (effective_hlc * (t_target - t_out)) - p_solar
+        p_req = (effective_hlc * (t_target - t_out)) - p_solar - p_internal
     else:
-        p_req = (effective_hlc * (t_out - t_target)) + p_solar
+        p_req = (effective_hlc * (t_out - t_target)) + p_solar + p_internal
     return max(0.0, p_req)
 
 
@@ -523,20 +567,39 @@ def calculate_thermal_balance(
         sun_elevation_deg=inputs.sun_elevation_deg,
         sun_azimuth_deg=inputs.sun_azimuth_deg,
         has_sun_position=inputs.has_sun_position,
+        cloud_coverage_pct=inputs.cloud_coverage_pct,
     )
 
-    # 2. Ventilation and wind-driven infiltration
+    if curtain_g_factor > 0.0:
+        p_solar_incident = p_solar / curtain_g_factor
+    else:
+        p_solar_incident = calculate_solar_radiation(
+            window_area=geometry.window_area,
+            solar_irradiance=max(0.0, inputs.solar_irradiance),
+            curtain_g_factor=1.0,
+            window_azimuth=inputs.window_azimuth,
+            sun_elevation_deg=inputs.sun_elevation_deg,
+            sun_azimuth_deg=inputs.sun_azimuth_deg,
+            has_sun_position=inputs.has_sun_position,
+            cloud_coverage_pct=inputs.cloud_coverage_pct,
+        )[0]
+
+    # 2. Ventilation, thermal stack effect, and wind-driven infiltration
     if inputs.window_is_open:
         base_ach = 1.0
+        stack_ach = 0.45 * math.sqrt(abs(inputs.t_out - inputs.t_in))
         wind_effect = 0.0
         if inputs.has_wind_speed:
-            angle_diff = abs(inputs.wind_dir_deg - inputs.window_azimuth) % 360
-            if angle_diff > 180:
-                angle_diff = 360 - angle_diff
-            cos_factor = math.cos(math.radians(angle_diff))
-            if cos_factor > 0:
-                wind_effect = inputs.wind_speed_ms * 1.5 * cos_factor
-        current_ach = base_ach + wind_effect
+            if inputs.has_wind_dir:
+                angle_diff = abs(inputs.wind_dir_deg - inputs.window_azimuth) % 360
+                if angle_diff > 180:
+                    angle_diff = 360 - angle_diff
+                cos_factor = math.cos(math.radians(angle_diff))
+                if cos_factor > 0:
+                    wind_effect = inputs.wind_speed_ms * 1.5 * cos_factor
+            else:
+                wind_effect = inputs.wind_speed_ms * 1.5 * 0.35
+        current_ach = min(15.0, base_ach + stack_ach + wind_effect)
         hlc_vent = current_ach * geometry.volume * 0.336
     else:
         current_ach = 0.0
@@ -549,7 +612,8 @@ def calculate_thermal_balance(
     p_wall = hlc_closed * delta_t
     p_vent = hlc_vent * delta_t if inputs.window_is_open else 0.0
     p_trans = p_wall + p_vent
-    p_env = p_trans + p_solar
+    p_internal = max(0.0, inputs.internal_heat_gain)
+    p_env = p_trans + p_solar + p_internal
     p_gain = p_env
     p_loss = max(0.0, -p_env)
 
@@ -581,21 +645,24 @@ def calculate_thermal_balance(
         direction_text = "Equilibrium"
 
     # 7. Advanced analytical metrics
-    t_equilibrium = calculate_equilibrium_temperature(inputs.t_out, p_solar, hlc_total)
-    t_comfort_target = 23.0
+    t_equilibrium = calculate_equilibrium_temperature(
+        inputs.t_out, p_solar, hlc_total, p_internal=p_internal
+    )
+    t_comfort_target = inputs.t_comfort_target
     p_required_hvac = calculate_required_hvac_power(
         t_target=t_comfort_target,
         t_out=inputs.t_out,
         p_solar=p_solar,
         hlc_total=hlc_total,
         is_heating=inputs.is_heating,
+        p_internal=p_internal,
     )
 
     if inputs.is_heating:
         ac_max_heating = ac_max_cooling * 1.20
         is_capacity_insufficient = p_required_hvac > ac_max_heating
     else:
-        is_capacity_insufficient = p_gain > ac_max_cooling
+        is_capacity_insufficient = max(p_gain, p_required_hvac) > ac_max_cooling
 
     return ThermalCalculationResult(
         p_env=p_env,
@@ -634,4 +701,6 @@ def calculate_thermal_balance(
         p_required_hvac=p_required_hvac,
         is_capacity_insufficient=is_capacity_insufficient,
         p_loss=p_loss,
+        p_solar_incident=p_solar_incident,
+        p_internal=p_internal,
     )

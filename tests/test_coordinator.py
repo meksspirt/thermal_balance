@@ -263,6 +263,93 @@ class TestThermalBalanceCoordinator(unittest.TestCase):
         self.assertEqual(self.coordinator.total_heat_absorbed, 125.4)
         self.assertEqual(self.coordinator.data[SENSOR_TOTAL_HEAT_ABSORBED], 125.4)
 
+    def test_restore_k_factor_samples_count_and_no_startup_poisoning(self) -> None:
+        """Test K-factor samples_count restoration and unavailable-sensor guard on startup."""
+        import asyncio
+        from unittest.mock import MagicMock
+        from custom_components.thermal_balance.sensor import ThermalBalanceSensor, SENSOR_TYPES
+
+        k_desc = next(d for d in SENSOR_TYPES if d.key == SENSOR_EMPIRICAL_K_FACTOR)
+        sensor_k = ThermalBalanceSensor(self.coordinator, self.entry, k_desc)
+
+        # Simulate HA boot when mandatory sensors are not yet available
+        self.coordinator._unavailable_mandatory_sensors = {"sensor.indoor_temp"}
+        sensor_k._mock_last_state = MockState(
+            state="8.78",
+            attributes={"samples_count": 12},
+            last_updated=datetime.now(timezone.utc),
+        )
+        asyncio.run(sensor_k.async_added_to_hass())
+
+        self.assertEqual(self.coordinator.empirical_k_val, 8.78)
+        self.assertEqual(self.coordinator._k_samples_count, 12)
+        self.assertEqual(self.coordinator.hlc_closed, 8.78)
+        # History tracker must remain empty while mandatory sensor is unavailable (no 20.0°C poisoning!)
+        self.assertEqual(len(self.coordinator._t_in_history), 0)
+
+        # Also calling recalculate() directly while mandatory sensors are unavailable must be a no-op for history
+        self.coordinator.recalculate()
+        self.assertEqual(len(self.coordinator._t_in_history), 0)
+        self.assertFalse(self.coordinator.last_update_success)
+
+        # Simulate sensor recovery to 18.4°C -> no artificial -10°C/h spike
+        ev_t_in = MagicMock()
+        ev_t_in.data = {"entity_id": "sensor.indoor_temp", "new_state": MockState("18.4")}
+        self.coordinator._async_handle_state_change(ev_t_in)
+        self.assertTrue(self.coordinator.last_update_success)
+        self.assertEqual(len(self.coordinator._t_in_history), 1)
+        self.assertEqual(self.coordinator.dt_dt_c_per_h, 0.0)
+
+    def test_store_roundtrip_climate_target_and_deadband_publishing(self) -> None:
+        """Test Store persistence, climate target reading, and publish deadband on jitter."""
+        import asyncio
+
+        # Climate thermostat setpoint overrides default 23.0°C
+        self.hass.states.set("climate.room_ac", "heat", {"temperature": 20.0, "hvac_action": "heating"})
+        self.coordinator.sensor_climate = "climate.room_ac"
+        self.coordinator.hvac_mode = HVAC_MODE_HEATING
+        self.coordinator.t_in_val = 19.5
+        self.coordinator.t_out_val = 2.0
+        self.coordinator.recalculate()
+        # With target 20°C and HLC 6.02, required power ~ 6.02 * 18 = ~108 W (vs ~126 W for 23°C)
+        self.assertLess(self.coordinator.data[SENSOR_REQUIRED_AC_POWER], 115.0)
+
+        # Save state to Store and reload into a fresh coordinator
+        self.coordinator.total_heat_lost = 4.25
+        self.coordinator.daily_heat_lost = 1.15
+        self.coordinator.total_ac_heating_energy = 8.5
+        self.coordinator.daily_ac_heating_energy = 2.3
+        self.coordinator._k_samples_count = 14
+        self.coordinator.empirical_k_val = 7.8
+        asyncio.run(self.coordinator.async_save_storage())
+
+        coord2 = ThermalBalanceCoordinator(self.hass, self.entry)
+        coord2._store = self.coordinator._store
+        asyncio.run(coord2.async_load_storage())
+        self.assertTrue(coord2._storage_loaded)
+        self.assertEqual(coord2.total_heat_lost, 4.25)
+        self.assertEqual(coord2.daily_heat_lost, 1.15)
+        self.assertEqual(coord2.total_ac_heating_energy, 8.5)
+        self.assertEqual(coord2.daily_ac_heating_energy, 2.3)
+        self.assertEqual(coord2._k_samples_count, 14)
+        self.assertEqual(coord2.hlc_closed, 7.8)
+
+        # Deadband: 0.01°C jitter should NOT fire listener notifications after initial publish
+        calls = []
+        coord2.async_add_listener(lambda: calls.append(1))
+        coord2.t_in_val = 20.00
+        coord2.t_out_val = 5.00
+        coord2.recalculate()
+        self.assertEqual(len(calls), 1)
+
+        coord2.t_in_val = 20.01
+        coord2.recalculate()
+        self.assertEqual(len(calls), 1)  # Suppressed by deadband!
+
+        coord2.t_in_val = 21.00
+        coord2.recalculate()
+        self.assertEqual(len(calls), 2)  # Significant change publishes!
+
 
 if __name__ == "__main__":
     unittest.main()

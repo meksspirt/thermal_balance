@@ -67,6 +67,9 @@ class TestMeteorologicalAdapters(unittest.TestCase):
         """Test wind speed unit conversion."""
         self.assertAlmostEqual(normalize_wind_speed(36.0, "km/h"), 10.0, places=2)
         self.assertAlmostEqual(normalize_wind_speed(18.0, "kmh"), 5.0, places=2)
+        self.assertAlmostEqual(normalize_wind_speed(10.0, "mph"), 4.4704, places=3)
+        self.assertAlmostEqual(normalize_wind_speed(10.0, "kn"), 5.14444, places=3)
+        self.assertAlmostEqual(normalize_wind_speed(10.0, "ft/s"), 3.048, places=3)
         self.assertEqual(normalize_wind_speed(5.5, "m/s"), 5.5)
         self.assertEqual(normalize_wind_speed(4.0, None), 4.0)
 
@@ -108,6 +111,27 @@ class TestMeteorologicalAdapters(unittest.TestCase):
         # Daylight + bright indoor (open curtains)
         closed, note = resolve_curtains_closed(300.0, 150.0, has_illuminance_sensor=True, is_daylight=True)
         self.assertFalse(closed)
+        self.assertIsNone(note)
+
+        # Overcast winter daylight (< 80 W/m²) pauses auto curtain detection even at low indoor lux
+        closed, note = resolve_curtains_closed(
+            20.0, 150.0, has_illuminance_sensor=True, is_daylight=True, solar_irradiance=45.0
+        )
+        self.assertFalse(closed)
+        self.assertIn("Low outdoor solar irradiance", note)
+
+        # Moderate sun (120 W/m² -> effective threshold min(150, 81) = 81 lx): 100 lx is NOT closed
+        closed, note = resolve_curtains_closed(
+            100.0, 150.0, has_illuminance_sensor=True, is_daylight=True, solar_irradiance=120.0
+        )
+        self.assertFalse(closed)
+        self.assertIsNone(note)
+
+        # Bright sun (500 W/m² -> effective threshold 150 lx): 80 lx IS closed
+        closed, note = resolve_curtains_closed(
+            80.0, 150.0, has_illuminance_sensor=True, is_daylight=True, solar_irradiance=500.0
+        )
+        self.assertTrue(closed)
         self.assertIsNone(note)
 
 
@@ -171,6 +195,85 @@ class TestInsulationCalibrator(unittest.TestCase):
         grade, _ = self.calibrator.get_grade(25.0)
         self.assertEqual(grade, "Poor (drafts)")
 
+    def test_passive_decay_calibration_and_window_cooldown(self) -> None:
+        """Test passive cooling K-factor calibration (ac_power=0) and post-window settling guard."""
+        from custom_components.thermal_balance.model import ThermodynamicInputs
+
+        geometry = RoomGeometry(20.0, 2.7, 3.0, 0.25, 0.3, 1.1)  # HLC_theor ~ 6.02 W/K, C_total ~ 818.14
+        cal = InsulationCalibrator(geometry.hlc_theoretical)
+        t0 = datetime(2026, 12, 1, 14, 0, 0, tzinfo=timezone.utc)
+
+        # True HLC = 8.0 W/K, dT = -20K -> P_wall = -160W, P_internal = 100W -> net = -60W -> dT/dt = -60 / 818.144
+        dt_dt = -60.0 / geometry.c_total
+        inputs_passive = ThermodynamicInputs(
+            t_in=20.0,
+            t_out=0.0,
+            solar_irradiance=0.0,
+            ac_power=3.0,
+            window_is_open=False,
+            is_heating=True,
+            internal_heat_gain=100.0,
+        )
+        cal.calibrate(
+            now=t0,
+            geometry=geometry,
+            inputs=inputs_passive,
+            dt_dt_c_per_h=dt_dt,
+            ac_max_cooling=3350.0,
+            ac_airflow=370.0,
+            use_empirical_hlc=True,
+            history_span_sec=600.0,
+        )
+        self.assertEqual(cal.calibration_mode, "passive")
+        self.assertEqual(cal.samples_count, 1)
+        self.assertGreater(cal.empirical_k_val, geometry.hlc_theoretical)
+        self.assertLess(cal.empirical_k_val, 8.1)
+
+        # Open window blocks calibration and sets window_open timestamp
+        inputs_open = ThermodynamicInputs(
+            t_in=20.0, t_out=0.0, solar_irradiance=0.0, ac_power=3.0, window_is_open=True, internal_heat_gain=100.0
+        )
+        cal.calibrate(
+            now=t0 + timedelta(minutes=1),
+            geometry=geometry,
+            inputs=inputs_open,
+            dt_dt_c_per_h=-1.0,
+            ac_max_cooling=3350.0,
+            ac_airflow=370.0,
+            use_empirical_hlc=True,
+            history_span_sec=600.0,
+        )
+        self.assertEqual(cal.calibration_mode, "window_open")
+        self.assertEqual(cal.samples_count, 1)
+
+        # Closing window enters 15-minute settling cooldown (must not calibrate at +5 min)
+        cal.calibrate(
+            now=t0 + timedelta(minutes=6),
+            geometry=geometry,
+            inputs=inputs_passive,
+            dt_dt_c_per_h=dt_dt,
+            ac_max_cooling=3350.0,
+            ac_airflow=370.0,
+            use_empirical_hlc=True,
+            history_span_sec=600.0,
+        )
+        self.assertEqual(cal.calibration_mode, "window_settling")
+        self.assertEqual(cal.samples_count, 1)
+
+        # After 15 minutes (> 900s), passive calibration resumes
+        cal.calibrate(
+            now=t0 + timedelta(minutes=17),
+            geometry=geometry,
+            inputs=inputs_passive,
+            dt_dt_c_per_h=dt_dt,
+            ac_max_cooling=3350.0,
+            ac_airflow=370.0,
+            use_empirical_hlc=True,
+            history_span_sec=600.0,
+        )
+        self.assertEqual(cal.calibration_mode, "passive")
+        self.assertEqual(cal.samples_count, 2)
+
 
 class TestEnergyAccumulator(unittest.TestCase):
     """Test Riemann energy accumulation and financial calculations."""
@@ -225,6 +328,140 @@ class TestEnergyAccumulator(unittest.TestCase):
 
         self.assertAlmostEqual(cost, 50.0)  # 10 * 5.0
         self.assertAlmostEqual(savings, 10.0)  # (6.4 / 3.2) * 5.0
+
+    def test_shading_savings_monotonic_across_cop_changes_and_zero_in_heating(self) -> None:
+        """Test shading savings do not fluctuate when COP changes at night and do not accrue in heating mode."""
+        t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+        self.accum.last_update_time = t0
+
+        # Daytime cooling step with curtains closed and COP=4.0: 1000W incident * 0.52 = 520W saved
+        self.accum.integrate_step(
+            now=t0 + timedelta(seconds=60),
+            p_gain=500.0,
+            p_hvac_output=1200.0,
+            ac_power=300.0,
+            p_solar=180.0,
+            curtain_g_factor=0.18,
+            curtain_saved_fraction=0.52,
+            curtains_closed=True,
+            is_heating=False,
+            cop=4.0,
+            p_solar_incident=1000.0,
+        )
+        _, savings_after_day = self.accum.calculate_financials(electricity_rate=4.32, cop=4.0)
+        self.assertGreater(savings_after_day, 0.0)
+
+        # Nighttime transition step (520W -> 0W averages 260W over 60s), then steady night at 0W
+        self.accum.integrate_step(
+            now=t0 + timedelta(seconds=120),
+            p_gain=-100.0,
+            p_hvac_output=0.0,
+            ac_power=0.0,
+            p_solar=0.0,
+            curtain_g_factor=0.70,
+            curtain_saved_fraction=0.52,
+            curtains_closed=False,
+            is_heating=False,
+            cop=0.0,
+            p_solar_incident=0.0,
+        )
+        _, savings_after_night_transition = self.accum.calculate_financials(electricity_rate=4.32, cop=0.0)
+        self.accum.integrate_step(
+            now=t0 + timedelta(seconds=180),
+            p_gain=-100.0,
+            p_hvac_output=0.0,
+            ac_power=0.0,
+            p_solar=0.0,
+            curtain_g_factor=0.70,
+            curtain_saved_fraction=0.52,
+            curtains_closed=False,
+            is_heating=False,
+            cop=0.0,
+            p_solar_incident=0.0,
+        )
+        _, savings_ac_off = self.accum.calculate_financials(electricity_rate=4.32, cop=0.0)
+        _, savings_ac_on = self.accum.calculate_financials(electricity_rate=4.32, cop=5.5)
+        self.assertAlmostEqual(savings_ac_off, savings_after_night_transition, places=6)
+        self.assertAlmostEqual(savings_ac_on, savings_after_night_transition, places=6)
+
+        # Heating mode: closed curtains must NOT accrue shading savings
+        accum_heat = EnergyAccumulator()
+        accum_heat.last_update_time = t0
+        accum_heat.integrate_step(
+            now=t0 + timedelta(seconds=60),
+            p_gain=-100.0,
+            p_hvac_output=2000.0,
+            ac_power=600.0,
+            p_solar=0.0,
+            curtain_g_factor=0.0,
+            curtain_saved_fraction=0.70,
+            curtains_closed=True,
+            is_heating=True,
+            cop=3.3,
+            p_solar_incident=1000.0,
+        )
+        self.assertEqual(accum_heat.daily_shading_heat_saved_kwh, 0.0)
+        self.assertEqual(accum_heat.daily_shading_saved_elec_kwh, 0.0)
+
+    def test_external_shutters_shading_savings_nonzero_in_cooling(self) -> None:
+        """Test that external shutters (g=0.0) accrue shading savings in cooling mode."""
+        t0 = datetime(2026, 7, 1, 13, 0, 0, tzinfo=timezone.utc)
+        self.accum.last_update_time = t0
+        self.accum.integrate_step(
+            now=t0 + timedelta(seconds=60),
+            p_gain=200.0,
+            p_hvac_output=1000.0,
+            ac_power=300.0,
+            p_solar=0.0,
+            curtain_g_factor=0.0,
+            curtain_saved_fraction=0.70,
+            curtains_closed=True,
+            is_heating=False,
+            cop=3.5,
+            p_solar_incident=1500.0,
+        )
+        self.assertGreater(self.accum.daily_shading_heat_saved_kwh, 0.0)
+        self.assertGreater(self.accum.daily_shading_saved_elec_kwh, 0.0)
+        _, savings = self.accum.calculate_financials(electricity_rate=4.32, cop=3.5)
+        self.assertGreater(savings, 0.0)
+
+    def test_heating_accumulators_and_trapezoidal_integration(self) -> None:
+        """Test heating balance signs, total_heat_lost accumulation, and trapezoidal averaging."""
+        t0 = datetime(2026, 12, 4, 18, 0, 0, tzinfo=timezone.utc)
+        # First anchor step at t0: p_gain = -100 W (loss), p_hvac = 0 W
+        self.accum.integrate_step(
+            now=t0,
+            p_gain=-100.0,
+            p_hvac_output=0.0,
+            ac_power=0.0,
+            p_solar=0.0,
+            curtain_g_factor=0.70,
+            curtain_saved_fraction=0.52,
+            curtains_closed=False,
+            is_heating=True,
+            cop=0.0,
+        )
+        # 60s later: p_gain = -100 W, p_hvac = 1000 W (trapezoidal average = 500 W)
+        self.accum.integrate_step(
+            now=t0 + timedelta(seconds=60),
+            p_gain=-100.0,
+            p_hvac_output=1000.0,
+            ac_power=300.0,
+            p_solar=0.0,
+            curtain_g_factor=0.70,
+            curtain_saved_fraction=0.52,
+            curtains_closed=False,
+            is_heating=True,
+            cop=3.3,
+        )
+        # 500W * 1/60 h / 1000 = 0.008333 kWh; heat lost = 100W * 1/60 h / 1000 = 0.001667 kWh
+        self.assertAlmostEqual(self.accum.daily_ac_heating_energy, 0.5 / 60.0, places=5)
+        self.assertAlmostEqual(self.accum.daily_heat_lost, 0.1 / 60.0, places=5)
+        self.assertAlmostEqual(self.accum.total_heat_lost, 0.1 / 60.0, places=5)
+        # Daily & total thermal balance must be POSITIVE because heating (+0.00833) > heat loss (0.00167)
+        self.assertGreater(self.accum.daily_thermal_balance_kwh, 0.0)
+        self.assertGreater(self.accum.net_thermal_balance_kwh, 0.0)
+        self.assertAlmostEqual(self.accum.daily_thermal_balance_kwh, (0.5 - 0.1) / 60.0, places=5)
 
 
 class TestClimateAdvisor(unittest.TestCase):

@@ -108,8 +108,14 @@ class ThermalBalanceBinarySensor(CoordinatorEntity[ThermalBalanceCoordinator], B
             t_out = self.coordinator.t_out_val
             if self.is_on:
                 attrs["advice"] = f"Outdoor air ({t_out:.1f}°C) is cooler than indoor ({t_in:.1f}°C). Open window for free cooling!"
+            elif self.coordinator.window_is_open:
+                attrs["advice"] = "Window is already open."
+            elif self.coordinator.is_heating:
+                attrs["advice"] = "Heating mode is active; keep window closed to retain indoor warmth."
+            elif t_in < 22.0:
+                attrs["advice"] = f"Indoor temperature ({t_in:.1f}°C) is already comfortable; free cooling not needed."
             else:
-                attrs["advice"] = "Outdoor temperature is higher than indoor. Keep window closed."
+                attrs["advice"] = f"Outdoor air ({t_out:.1f}°C) is not sufficiently cooler than indoor ({t_in:.1f}°C). Keep window closed."
             attrs["temp_difference_c"] = round(t_in - t_out, 1)
 
         elif key == BINARY_SENSOR_RECOMMEND_CLOSE_CURTAINS:
@@ -124,9 +130,13 @@ class ThermalBalanceBinarySensor(CoordinatorEntity[ThermalBalanceCoordinator], B
 
             # Use AOI-calculated incident solar radiation on window
             heat_gain_attrs = self.coordinator.extra_attributes.get(SENSOR_INSTANT_HEAT_GAIN, {})
-            p_solar_current = heat_gain_attrs.get("p_solar_w", 0.0)
-            g_current = heat_gain_attrs.get("g_solar_factor", 0.70)
-            incident_solar_w = p_solar_current / max(0.01, g_current) if g_current > 0 else 0.0
+            p_solar_incident = heat_gain_attrs.get("p_solar_incident_w")
+            if p_solar_incident is not None:
+                incident_solar_w = float(p_solar_incident)
+            else:
+                p_solar_current = heat_gain_attrs.get("p_solar_w", 0.0)
+                g_current = heat_gain_attrs.get("g_solar_factor", 0.70)
+                incident_solar_w = p_solar_current / g_current if g_current > 0 else 0.0
             pot_w = incident_solar_w * saved_fraction
 
             cop_raw = self.coordinator.data.get(SENSOR_AC_CARNOT_COP, 3.2)

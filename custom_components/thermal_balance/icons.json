@@ -51,6 +51,9 @@
       "total_heat_absorbed": {
         "default": "mdi:fire"
       },
+      "total_heat_lost": {
+        "default": "mdi:snowflake-melt"
+      },
       "ac_thermal_energy_total": {
         "default": "mdi:air-conditioner"
       },
@@ -59,6 +62,9 @@
       },
       "empirical_k_factor": {
         "default": "mdi:home-thermometer"
+      },
+      "temp_change_rate": {
+        "default": "mdi:thermometer-lines"
       },
       "equilibrium_temperature": {
         "default": "mdi:thermometer-water"

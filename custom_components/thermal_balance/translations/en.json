@@ -12,7 +12,8 @@
           "window_azimuth": "Window Facing Azimuth (0°=N, 90°=E, 180°=S, 270°=W)",
           "u_wall": "Wall Thermal Transmittance U (W/m²·K)",
           "u_window": "Window Thermal Transmittance U (W/m²·K)",
-          "use_empirical_hlc": "Auto-calibrate K-Factor (Empirical Measurement)"
+          "use_empirical_hlc": "Auto-calibrate K-Factor (Empirical Measurement)",
+          "internal_heat_gain": "Baseline Internal Heat Gain (W)"
         },
         "data_description": {
           "room_area": "Total usable floor area of the room in square meters (m²).",
@@ -22,7 +23,8 @@
           "window_azimuth": "Compass direction the primary windows face (0°=North, 90°=East, 180°=South, 270°=West).",
           "u_wall": "Wall heat transfer coefficient (lower means better insulation, e.g. 0.20-0.35 W/m²·K).",
           "u_window": "Window glazing heat transfer coefficient (e.g. 1.1 W/m²·K for double-glazed low-e windows).",
-          "use_empirical_hlc": "Enable dynamic learning of real-world room heat loss coefficient based on live thermal response."
+          "use_empirical_hlc": "Enable dynamic learning of real-world room heat loss coefficient based on live thermal response.",
+          "internal_heat_gain": "Constant indoor heat gains from occupants, appliances, electronics, or adjacent heated rooms (0 W to disable, ~80-150 W typical for an occupied apartment room)."
         }
       },
       "equipment": {
@@ -92,7 +94,8 @@
           "window_azimuth": "Window Facing Azimuth (0°=N, 90°=E, 180°=S, 270°=W)",
           "u_wall": "Wall Thermal Transmittance U (W/m²·K)",
           "u_window": "Window Thermal Transmittance U (W/m²·K)",
-          "use_empirical_hlc": "Auto-calibrate K-Factor (Empirical Measurement)"
+          "use_empirical_hlc": "Auto-calibrate K-Factor (Empirical Measurement)",
+          "internal_heat_gain": "Baseline Internal Heat Gain (W)"
         },
         "data_description": {
           "room_area": "Total usable floor area of the room in square meters (m²).",
@@ -102,7 +105,8 @@
           "window_azimuth": "Compass direction the primary windows face (0°=North, 90°=East, 180°=South, 270°=West).",
           "u_wall": "Wall heat transfer coefficient (lower means better insulation, e.g. 0.20-0.35 W/m²·K).",
           "u_window": "Window glazing heat transfer coefficient (e.g. 1.1 W/m²·K for double-glazed low-e windows).",
-          "use_empirical_hlc": "Enable dynamic learning of real-world room heat loss coefficient based on live thermal response."
+          "use_empirical_hlc": "Enable dynamic learning of real-world room heat loss coefficient based on live thermal response.",
+          "internal_heat_gain": "Constant indoor heat gains from occupants, appliances, electronics, or adjacent heated rooms (0 W to disable, ~80-150 W typical for an occupied apartment room)."
         }
       },
       "reconfigure_equipment": {
@@ -183,7 +187,8 @@
           "window_azimuth": "Window Facing Azimuth (0°=N, 90°=E, 180°=S, 270°=W)",
           "u_wall": "Wall Thermal Transmittance U (W/m²·K)",
           "u_window": "Window Thermal Transmittance U (W/m²·K)",
-          "use_empirical_hlc": "Auto-calibrate K-Factor (Empirical Measurement)"
+          "use_empirical_hlc": "Auto-calibrate K-Factor (Empirical Measurement)",
+          "internal_heat_gain": "Baseline Internal Heat Gain (W)"
         },
         "data_description": {
           "room_area": "Total usable floor area of the room in square meters (m²).",
@@ -193,7 +198,8 @@
           "window_azimuth": "Compass direction the primary windows face (0°=North, 90°=East, 180°=South, 270°=West).",
           "u_wall": "Wall heat transfer coefficient (lower means better insulation, e.g. 0.20-0.35 W/m²·K).",
           "u_window": "Window glazing heat transfer coefficient (e.g. 1.1 W/m²·K for double-glazed low-e windows).",
-          "use_empirical_hlc": "Enable dynamic learning of real-world room heat loss coefficient based on live thermal response."
+          "use_empirical_hlc": "Enable dynamic learning of real-world room heat loss coefficient based on live thermal response.",
+          "internal_heat_gain": "Constant indoor heat gains from occupants, appliances, electronics, or adjacent heated rooms (0 W to disable, ~80-150 W typical for an occupied apartment room)."
         }
       },
       "equipment": {
@@ -293,7 +299,7 @@
         "name": "Heat Gain"
       },
       "ac_heat_output": {
-        "name": "AC Cooling"
+        "name": "HVAC Thermal Output"
       },
       "instant_net_balance": {
         "name": "Net Balance"
@@ -313,6 +319,9 @@
       "total_heat_absorbed": {
         "name": "Heat Absorbed"
       },
+      "total_heat_lost": {
+        "name": "Heat Lost"
+      },
       "ac_thermal_energy_total": {
         "name": "AC Energy"
       },
@@ -321,6 +330,9 @@
       },
       "empirical_k_factor": {
         "name": "Empirical K-Factor"
+      },
+      "temp_change_rate": {
+        "name": "Temperature Change Rate"
       },
       "equilibrium_temperature": {
         "name": "Equilibrium Temperature"

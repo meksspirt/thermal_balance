@@ -19,6 +19,7 @@ from .const import (
     CONF_EXTERNAL_WALLS_FRACTION,
     CONF_HVAC_MODE,
     CONF_ILLUMINANCE_THRESHOLD,
+    CONF_INTERNAL_HEAT_GAIN,
     CONF_ROOM_AREA,
     CONF_SENSOR_AC_POWER,
     CONF_SENSOR_CLIMATE,
@@ -46,6 +47,7 @@ from .const import (
     DEFAULT_EXTERNAL_WALLS_FRACTION,
     DEFAULT_HVAC_MODE,
     DEFAULT_ILLUMINANCE_THRESHOLD,
+    DEFAULT_INTERNAL_HEAT_GAIN,
     DEFAULT_ROOM_AREA,
     DEFAULT_U_WALL,
     DEFAULT_U_WINDOW,
@@ -144,6 +146,14 @@ def get_geometry_schema(defaults: dict[str, Any]) -> vol.Schema:
             CONF_USE_EMPIRICAL_HLC,
             default=bool(defaults.get(CONF_USE_EMPIRICAL_HLC, DEFAULT_USE_EMPIRICAL_HLC)),
         ): selector.BooleanSelector(),
+        vol.Optional(
+            CONF_INTERNAL_HEAT_GAIN,
+            default=_safe_float(defaults.get(CONF_INTERNAL_HEAT_GAIN), DEFAULT_INTERNAL_HEAT_GAIN),
+        ): selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=0.0, max=2000.0, step=10.0, unit_of_measurement="W", mode=selector.NumberSelectorMode.BOX
+            )
+        ),
     }
     return vol.Schema(schema_dict)
 
@@ -456,6 +466,7 @@ class ThermalBalanceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return self.async_update_reload_and_abort(
                     entry,
                     data={**entry.data, **self._data},
+                    options={},
                     reason="reconfigure_successful",
                 )
 
@@ -529,10 +540,34 @@ class ThermalBalanceOptionsFlow(config_entries.OptionsFlow):
     ) -> config_entries.ConfigFlowResult:
         """Step 3 of Options Wizard: Sensors & Meteorological Inputs."""
         errors: dict[str, str] = {}
+        hass = getattr(self, "hass", None)
 
         if user_input is not None:
-            self._data.update(user_input)
-            return self.async_create_entry(title="", data=self._data)
+            if hass and hasattr(hass, "states"):
+                for req_key in (CONF_SENSOR_T_IN, CONF_SENSOR_T_OUT, CONF_SENSOR_AC_POWER):
+                    eid = user_input.get(req_key)
+                    if not eid or hass.states.get(eid) is None:
+                        errors[req_key] = "invalid_sensor"
+
+                for opt_key in (
+                    CONF_SENSOR_CLIMATE,
+                    CONF_SENSOR_SOLAR,
+                    CONF_SENSOR_WEATHER,
+                    CONF_SENSOR_WINDOW,
+                    CONF_SENSOR_ILLUMINANCE,
+                    CONF_SENSOR_T_AC_EXIT,
+                    CONF_SENSOR_RH_IN,
+                    CONF_SENSOR_RH_OUT,
+                    CONF_SENSOR_WIND_SPEED,
+                    CONF_SENSOR_WIND_DIRECTION,
+                ):
+                    eid = user_input.get(opt_key)
+                    if eid and hass.states.get(eid) is None:
+                        errors[opt_key] = "invalid_sensor"
+
+            if not errors:
+                self._data.update(user_input)
+                return self.async_create_entry(title="", data=self._data)
 
         return self.async_show_form(
             step_id="sensors",

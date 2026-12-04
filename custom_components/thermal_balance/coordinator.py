@@ -7,12 +7,14 @@ import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_time_change,
     async_track_time_interval,
 )
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
@@ -29,6 +31,7 @@ from .const import (
     CONF_EXTERNAL_WALLS_FRACTION,
     CONF_HVAC_MODE,
     CONF_ILLUMINANCE_THRESHOLD,
+    CONF_INTERNAL_HEAT_GAIN,
     CONF_ROOM_AREA,
     CONF_SENSOR_AC_POWER,
     CONF_SENSOR_CLIMATE,
@@ -56,12 +59,14 @@ from .const import (
     DEFAULT_EXTERNAL_WALLS_FRACTION,
     DEFAULT_HVAC_MODE,
     DEFAULT_ILLUMINANCE_THRESHOLD,
+    DEFAULT_INTERNAL_HEAT_GAIN,
     DEFAULT_ROOM_AREA,
     DEFAULT_U_WALL,
     DEFAULT_U_WINDOW,
     DEFAULT_USE_EMPIRICAL_HLC,
     DEFAULT_WINDOW_AREA,
     DEFAULT_WINDOW_AZIMUTH,
+    DOMAIN,
     HVAC_MODE_AUTO,
     HVAC_MODE_COOLING,
     HVAC_MODE_HEATING,
@@ -78,8 +83,10 @@ from .const import (
     SENSOR_NET_THERMAL_BALANCE,
     SENSOR_REQUIRED_AC_POWER,
     SENSOR_SHADING_DAILY_SAVINGS,
+    SENSOR_TEMP_CHANGE_RATE,
     SENSOR_TIME_TO_1DEG,
     SENSOR_TOTAL_HEAT_ABSORBED,
+    SENSOR_TOTAL_HEAT_LOST,
 )
 
 RELOAD_CONFIG_KEYS = {
@@ -206,6 +213,10 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self.curtain_type: str = str(options.get(CONF_CURTAIN_TYPE, data.get(CONF_CURTAIN_TYPE, DEFAULT_CURTAIN_TYPE)))
         self.use_empirical_hlc: bool = bool(options.get(CONF_USE_EMPIRICAL_HLC, data.get(CONF_USE_EMPIRICAL_HLC, DEFAULT_USE_EMPIRICAL_HLC)))
+        self.internal_heat_gain: float = _safe_float(
+            options.get(CONF_INTERNAL_HEAT_GAIN, data.get(CONF_INTERNAL_HEAT_GAIN)),
+            DEFAULT_INTERNAL_HEAT_GAIN,
+        )
 
         # Snapshot options requiring integration reload vs live in-place update
         self._config_signature = {k: options.get(k, data.get(k)) for k in RELOAD_CONFIG_KEYS}
@@ -236,6 +247,10 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._unsub_track: list[Any] = []
         self._unavailable_mandatory_sensors: set[str] = set()
         self.last_update_success: bool = True
+        self._store: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
+        self._storage_loaded: bool = False
+        self._last_storage_save: datetime | None = None
+        self._last_published_snapshot: tuple[dict[str, Any], dict[str, dict[str, Any]]] | None = None
 
         self.data: dict[str, Any] = {
             SENSOR_INSTANT_HEAT_GAIN: 0.0,
@@ -246,9 +261,11 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             SENSOR_DAILY_THERMAL_BALANCE: 0.0,
             SENSOR_NET_THERMAL_BALANCE: 0.0,
             SENSOR_TOTAL_HEAT_ABSORBED: 0.0,
+            SENSOR_TOTAL_HEAT_LOST: 0.0,
             SENSOR_AC_THERMAL_ENERGY_TOTAL: 0.0,
             SENSOR_AC_CONDENSATION_RATE: 0.0,
             SENSOR_EMPIRICAL_K_FACTOR: round(self.geometry.hlc_theoretical, 2),
+            SENSOR_TEMP_CHANGE_RATE: 0.0,
             SENSOR_EQUILIBRIUM_TEMPERATURE: 20.0,
             SENSOR_REQUIRED_AC_POWER: 0.0,
             SENSOR_AC_ENERGY_COST: 0.0,
@@ -273,6 +290,9 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.curtain_type = str(new_options[CONF_CURTAIN_TYPE])
         if CONF_ELECTRICITY_RATE in new_options:
             self.electricity_rate = _safe_float(new_options[CONF_ELECTRICITY_RATE], self.electricity_rate)
+        if CONF_INTERNAL_HEAT_GAIN in new_options:
+            self.internal_heat_gain = _safe_float(new_options[CONF_INTERNAL_HEAT_GAIN], self.internal_heat_gain)
+        self._last_published_snapshot = None
         self.recalculate()
 
     # Backward-compatible property delegates for energy accumulators
@@ -329,6 +349,51 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @daily_shading_heat_saved_kwh.setter
     def daily_shading_heat_saved_kwh(self, value: float) -> None:
         self.engine.accumulator.daily_shading_heat_saved_kwh = value
+
+    @property
+    def daily_shading_saved_elec_kwh(self) -> float:
+        """Daily electrical energy saved by shading in kWh."""
+        return self.engine.accumulator.daily_shading_saved_elec_kwh
+
+    @daily_shading_saved_elec_kwh.setter
+    def daily_shading_saved_elec_kwh(self, value: float) -> None:
+        self.engine.accumulator.daily_shading_saved_elec_kwh = value
+
+    @property
+    def total_heat_lost(self) -> float:
+        """Total heat lost in kWh."""
+        return self.engine.accumulator.total_heat_lost
+
+    @total_heat_lost.setter
+    def total_heat_lost(self, value: float) -> None:
+        self.engine.accumulator.total_heat_lost = value
+
+    @property
+    def daily_heat_lost(self) -> float:
+        """Daily heat lost in kWh."""
+        return self.engine.accumulator.daily_heat_lost
+
+    @daily_heat_lost.setter
+    def daily_heat_lost(self, value: float) -> None:
+        self.engine.accumulator.daily_heat_lost = value
+
+    @property
+    def total_ac_heating_energy(self) -> float:
+        """Total AC heating thermal energy in kWh."""
+        return self.engine.accumulator.total_ac_heating_energy
+
+    @total_ac_heating_energy.setter
+    def total_ac_heating_energy(self, value: float) -> None:
+        self.engine.accumulator.total_ac_heating_energy = value
+
+    @property
+    def daily_ac_heating_energy(self) -> float:
+        """Daily AC heating thermal energy in kWh."""
+        return self.engine.accumulator.daily_ac_heating_energy
+
+    @daily_ac_heating_energy.setter
+    def daily_ac_heating_energy(self, value: float) -> None:
+        self.engine.accumulator.daily_ac_heating_energy = value
 
     @property
     def last_update_time(self) -> datetime | None:
@@ -394,35 +459,101 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Calculate indoor temperature derivative dT/dt in °C/hour."""
         return self.engine.history_tracker.update(now, self.t_in_val)
 
+    async def async_load_storage(self) -> None:
+        """Load persisted energy accumulators and calibration state from HA Store."""
+        stored = await self._store.async_load()
+        if not isinstance(stored, dict):
+            return
+
+        self._storage_loaded = True
+        acc = self.engine.accumulator
+        acc.total_heat_absorbed = _safe_float(stored.get("total_heat_absorbed"), acc.total_heat_absorbed)
+        acc.total_heat_lost = _safe_float(stored.get("total_heat_lost"), acc.total_heat_lost)
+        acc.ac_thermal_energy_total = _safe_float(stored.get("ac_thermal_energy_total"), acc.ac_thermal_energy_total)
+        acc.total_ac_heating_energy = _safe_float(stored.get("total_ac_heating_energy"), acc.total_ac_heating_energy)
+
+        cal = self.engine.calibrator
+        if "empirical_k_val" in stored:
+            cal.empirical_k_val = _safe_float(stored.get("empirical_k_val"), cal.empirical_k_val)
+        if "samples_count" in stored:
+            try:
+                cal.samples_count = max(0, int(stored["samples_count"]))
+            except (ValueError, TypeError):
+                pass
+        if self.use_empirical_hlc and cal.samples_count >= 5:
+            cal.hlc_closed = cal.empirical_k_val
+
+        today_str = dt_util.now().date().isoformat()
+        if stored.get("saved_date") == today_str:
+            acc.daily_heat_absorbed = _safe_float(stored.get("daily_heat_absorbed"), 0.0)
+            acc.daily_heat_lost = _safe_float(stored.get("daily_heat_lost"), 0.0)
+            acc.daily_ac_thermal_energy = _safe_float(stored.get("daily_ac_thermal_energy"), 0.0)
+            acc.daily_ac_heating_energy = _safe_float(stored.get("daily_ac_heating_energy"), 0.0)
+            acc.daily_ac_elec_kwh = _safe_float(stored.get("daily_ac_elec_kwh"), 0.0)
+            acc.daily_shading_heat_saved_kwh = _safe_float(stored.get("daily_shading_heat_saved_kwh"), 0.0)
+            acc.daily_shading_saved_elec_kwh = _safe_float(stored.get("daily_shading_saved_elec_kwh"), 0.0)
+
+    async def async_save_storage(self) -> None:
+        """Persist energy accumulators and calibration state to HA Store."""
+        acc = self.engine.accumulator
+        cal = self.engine.calibrator
+        payload = {
+            "saved_date": dt_util.now().date().isoformat(),
+            "total_heat_absorbed": acc.total_heat_absorbed,
+            "total_heat_lost": acc.total_heat_lost,
+            "ac_thermal_energy_total": acc.ac_thermal_energy_total,
+            "total_ac_heating_energy": acc.total_ac_heating_energy,
+            "daily_heat_absorbed": acc.daily_heat_absorbed,
+            "daily_heat_lost": acc.daily_heat_lost,
+            "daily_ac_thermal_energy": acc.daily_ac_thermal_energy,
+            "daily_ac_heating_energy": acc.daily_ac_heating_energy,
+            "daily_ac_elec_kwh": acc.daily_ac_elec_kwh,
+            "daily_shading_heat_saved_kwh": acc.daily_shading_heat_saved_kwh,
+            "daily_shading_saved_elec_kwh": acc.daily_shading_saved_elec_kwh,
+            "empirical_k_val": cal.empirical_k_val,
+            "samples_count": cal.samples_count,
+        }
+        await self._store.async_save(payload)
+        self._last_storage_save = dt_util.now()
+
     async def async_set_hvac_mode(self, mode: str) -> None:
         """Set HVAC operation mode."""
         if mode in (HVAC_MODE_COOLING, HVAC_MODE_HEATING, HVAC_MODE_AUTO):
             self.hvac_mode = mode
+            self._last_published_snapshot = None
             self.recalculate()
 
     async def async_set_curtain_type(self, curtain_type: str) -> None:
         """Set window curtain shading type."""
         self.curtain_type = curtain_type
+        self._last_published_snapshot = None
         self.recalculate()
 
     async def async_set_electricity_rate(self, rate: float) -> None:
         """Set dynamic electricity rate."""
         self.electricity_rate = max(0.0, float(rate))
+        self._last_published_snapshot = None
         self.recalculate()
 
     async def async_reset_daily(self) -> None:
         """Reset daily energy and financial accumulators."""
         self.engine.accumulator.reset_daily(dt_util.now())
+        self._last_published_snapshot = None
+        await self.async_save_storage()
         self.recalculate()
 
     async def async_reset_k_factor(self) -> None:
         """Reset empirical K-factor learning samples."""
         self.engine.calibrator.reset(self.geometry.hlc_theoretical)
+        self._last_published_snapshot = None
+        await self.async_save_storage()
         self.recalculate()
 
     async def async_reset_accumulators(self) -> None:
         """Reset both daily and all-time accumulators."""
         self.engine.accumulator.reset_all(dt_util.now())
+        self._last_published_snapshot = None
+        await self.async_save_storage()
         self.recalculate()
 
     @property
@@ -477,6 +608,8 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_start(self) -> None:
         """Start listening to input state changes, interval timer, and midnight reset."""
+        await self.async_load_storage()
+
         tracked_entities = [
             entity for entity in [
                 self.sensor_t_in,
@@ -512,11 +645,23 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._unsub_track.append(unsub_interval)
 
-        self._read_initial_states()
-        self.recalculate()
+        if getattr(self.hass, "is_running", True):
+            self._read_initial_states()
+            self.recalculate()
+        elif hasattr(self.hass, "bus") and hasattr(self.hass.bus, "async_listen_once"):
+            @callback
+            def _async_on_ha_started(_event: Event) -> None:
+                self._read_initial_states()
+                self.recalculate()
+
+            unsub_started = self.hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STARTED, _async_on_ha_started
+            )
+            self._unsub_track.append(unsub_started)
 
     async def async_stop(self) -> None:
-        """Stop tracking events."""
+        """Stop tracking events and persist state."""
+        await self.async_save_storage()
         for unsub in self._unsub_track:
             unsub()
         self._unsub_track.clear()
@@ -612,8 +757,12 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     entity_id,
                     new_state.state,
                 )
+                if entity_id == self.sensor_t_in:
+                    self.engine.history_tracker.reset()
                 if not self._unavailable_mandatory_sensors:
                     self.last_update_success = True
+                    self.engine.accumulator.reset_integration_anchor()
+                    self._last_published_snapshot = None
 
         if new_state is None or new_state.state in ("unknown", "unavailable"):
             return
@@ -650,16 +799,91 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _async_handle_periodic_update(self, now: datetime) -> None:
         """Periodically recalculate energy accumulators and states every 30 seconds."""
         self.recalculate()
+        if (
+            hasattr(self.hass, "async_create_task")
+            and (
+                self._last_storage_save is None
+                or (now - self._last_storage_save).total_seconds() >= 300.0
+            )
+        ):
+            self.hass.async_create_task(self.async_save_storage())
 
     @callback
     def _async_handle_midnight_reset(self, now: datetime) -> None:
         """Reset daily energy accumulators at 00:00."""
         _LOGGER.info("Resetting daily thermal balance accumulators at midnight")
         self.engine.accumulator.reset_daily(now)
+        self._last_published_snapshot = None
         self.recalculate()
+
+    def _has_significant_change(
+        self,
+        new_data: dict[str, Any],
+        new_attrs: dict[str, dict[str, Any]],
+    ) -> bool:
+        """Return True if state or discrete attribute changes exceed recorder deadband."""
+        if self._last_published_snapshot is None:
+            return True
+
+        old_data, old_attrs = self._last_published_snapshot
+        thresholds = {
+            SENSOR_INSTANT_HEAT_GAIN: 1.0,
+            SENSOR_AC_HEAT_OUTPUT: 1.0,
+            SENSOR_INSTANT_NET_BALANCE: 1.0,
+            SENSOR_REQUIRED_AC_POWER: 1.0,
+            SENSOR_TIME_TO_1DEG: 1.0,
+            SENSOR_DAILY_THERMAL_BALANCE: 0.005,
+            SENSOR_NET_THERMAL_BALANCE: 0.005,
+            SENSOR_TOTAL_HEAT_ABSORBED: 0.005,
+            SENSOR_TOTAL_HEAT_LOST: 0.005,
+            SENSOR_AC_THERMAL_ENERGY_TOTAL: 0.005,
+            SENSOR_AC_ENERGY_COST: 0.01,
+            SENSOR_SHADING_DAILY_SAVINGS: 0.01,
+            SENSOR_AC_CARNOT_COP: 0.05,
+            SENSOR_AC_CONDENSATION_RATE: 0.05,
+            SENSOR_EMPIRICAL_K_FACTOR: 0.05,
+            SENSOR_EQUILIBRIUM_TEMPERATURE: 0.05,
+            SENSOR_TEMP_CHANGE_RATE: 0.02,
+        }
+
+        for key, new_val in new_data.items():
+            if key not in old_data:
+                return True
+            old_val = old_data[key]
+            if isinstance(new_val, bool) or not isinstance(new_val, (int, float)):
+                if new_val != old_val:
+                    return True
+                continue
+            if not isinstance(old_val, (int, float)):
+                return True
+            threshold = thresholds.get(key, 0.01)
+            if key == SENSOR_TIME_TO_1DEG:
+                threshold = max(1.0, abs(float(old_val)) * 0.02)
+            if abs(float(new_val) - float(old_val)) >= threshold:
+                return True
+
+        discrete_checks = (
+            (SENSOR_INSTANT_HEAT_GAIN, ("window_is_open", "curtains_closed", "curtains_note", "curtain_type", "recommend_open_window", "recommend_close_curtains")),
+            (SENSOR_INSTANT_NET_BALANCE, ("is_heating", "hvac_mode")),
+            (SENSOR_TIME_TO_1DEG, ("direction",)),
+            (SENSOR_EMPIRICAL_K_FACTOR, ("auto_calibrated", "samples_count", "calibration_mode")),
+        )
+        for sensor_key, attr_keys in discrete_checks:
+            old_sub = old_attrs.get(sensor_key, {})
+            new_sub = new_attrs.get(sensor_key, {})
+            for ak in attr_keys:
+                if old_sub.get(ak) != new_sub.get(ak):
+                    return True
+
+        return False
 
     def recalculate(self) -> None:
         """Perform central calculation delegating domain work to ThermalEngine."""
+        if self._unavailable_mandatory_sensors:
+            self.last_update_success = False
+            self.async_update_listeners()
+            return
+
         now = dt_util.now()
 
         # Window state check
@@ -706,16 +930,25 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.illuminance_threshold,
             self.has_illuminance_sensor,
             is_daylight,
+            solar_irradiance=self.solar_val,
         )
 
-        # Determine active heating vs cooling state
+        # Determine active heating vs cooling state and comfort target
         climate_state = None
         climate_action = None
+        t_comfort_target = 23.0
         if self.sensor_climate:
             c_state = self.hass.states.get(self.sensor_climate)
             if c_state is not None and c_state.state not in ("unknown", "unavailable"):
                 climate_state = str(c_state.state)
                 climate_action = str(c_state.attributes.get("hvac_action", ""))
+                raw_target = c_state.attributes.get("temperature")
+                if raw_target is None:
+                    raw_target = c_state.attributes.get("target_temp_low") or c_state.attributes.get("target_temp_high")
+                if raw_target is not None:
+                    parsed_target = _safe_float(raw_target, 23.0)
+                    if 10.0 <= parsed_target <= 35.0:
+                        t_comfort_target = parsed_target
 
         self.is_heating = resolve_is_heating(
             self.hvac_mode,
@@ -759,6 +992,9 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             use_empirical_hlc=self.use_empirical_hlc,
             ac_max_cooling=self.ac_max_cooling,
             ac_airflow=self.ac_airflow,
+            internal_heat_gain=self.internal_heat_gain,
+            t_comfort_target=t_comfort_target,
+            cloud_coverage_pct=cloud_coverage_pct if self.has_weather_sensor else None,
         )
 
         cycle_output = self.engine.process_cycle(cycle_inputs)
@@ -769,9 +1005,13 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.data = cycle_output.data
         self.extra_attributes = cycle_output.extra_attributes
 
-        # Notify all CoordinatorEntity instances
+        # Notify all CoordinatorEntity instances only when changes exceed recorder deadband
         if self._unavailable_mandatory_sensors:
             self.last_update_success = False
             self.async_update_listeners()
-        else:
+        elif self._has_significant_change(self.data, self.extra_attributes):
+            self._last_published_snapshot = (
+                dict(self.data),
+                {k: dict(v) for k, v in self.extra_attributes.items()},
+            )
             self.async_set_updated_data(self.data)

@@ -545,6 +545,208 @@ class TestThermodynamicModel(unittest.TestCase):
         # 100% overcast attenuates by ~75%
         self.assertAlmostEqual(irr_overcast, irr_clear * 0.25, delta=irr_clear * 0.05)
 
+    def test_realistic_heating_and_cooling_cop_with_pinch_and_frost(self) -> None:
+        """Test realistic heat pump COP with coil pinch, standby subtraction, and frost penalty."""
+        # Real HA scenario: T_in=19.25°C, T_out=2.31°C, RH_out=90% (humid frost zone), P=530W
+        inputs_frost = ThermodynamicInputs(
+            t_in=19.25,
+            t_out=2.31,
+            rh_out=90.0,
+            has_rh_out=True,
+            solar_irradiance=0.0,
+            ac_power=530.0,
+            is_heating=True,
+            hvac_mode="heating",
+        )
+        perf_frost = calculate_ac_performance(inputs_frost, ac_max_cooling=3350.0, ac_airflow_m3h=370.0)
+        self.assertGreaterEqual(perf_frost.cop, 2.8)
+        self.assertLessEqual(perf_frost.cop, 3.8)
+
+        # Dry air outside the frost zone should yield a slightly higher COP than 90% RH at +2.3°C
+        inputs_dry = ThermodynamicInputs(
+            t_in=19.25,
+            t_out=2.31,
+            rh_out=45.0,
+            has_rh_out=True,
+            solar_irradiance=0.0,
+            ac_power=530.0,
+            is_heating=True,
+            hvac_mode="heating",
+        )
+        perf_dry = calculate_ac_performance(inputs_dry, ac_max_cooling=3350.0, ac_airflow_m3h=370.0)
+        self.assertGreater(perf_dry.cop, perf_frost.cop)
+
+        # Startup fan/electronics power (40W) should produce low heating output after 25W overhead
+        inputs_startup = ThermodynamicInputs(
+            t_in=19.25,
+            t_out=2.31,
+            solar_irradiance=0.0,
+            ac_power=40.0,
+            is_heating=True,
+            hvac_mode="heating",
+        )
+        perf_startup = calculate_ac_performance(inputs_startup, ac_max_cooling=3350.0, ac_airflow_m3h=370.0)
+        self.assertLess(perf_startup.p_heating, 80.0)
+
+        # Cooling at T_in=24°C, T_out=32°C should yield realistic COP (not clamped at 5.0)
+        inputs_cool_hot = ThermodynamicInputs(
+            t_in=24.0,
+            t_out=32.0,
+            solar_irradiance=0.0,
+            ac_power=600.0,
+            is_heating=False,
+        )
+        perf_cool_hot = calculate_ac_performance(inputs_cool_hot, ac_max_cooling=3350.0, ac_airflow_m3h=370.0)
+        self.assertGreaterEqual(perf_cool_hot.cop, 3.2)
+        self.assertLessEqual(perf_cool_hot.cop, 4.3)
+
+        # Cooler outdoor (T_out=20°C) should yield higher cooling COP than warmer outdoor (T_out=28°C)
+        inputs_cool_mild = ThermodynamicInputs(
+            t_in=24.0,
+            t_out=20.0,
+            solar_irradiance=0.0,
+            ac_power=600.0,
+            is_heating=False,
+        )
+        perf_cool_mild = calculate_ac_performance(inputs_cool_mild, ac_max_cooling=3350.0, ac_airflow_m3h=370.0)
+        self.assertGreater(perf_cool_mild.cop, perf_cool_hot.cop)
+
+    def test_measured_t_ac_exit_psychrometrics_heating_and_cooling(self) -> None:
+        """Test that measured louver exit temp conserves w_in in heating and caps exit RH in cooling."""
+        # Heating from 20°C (50% RH) to 40°C: air mass flow ~ 0.1233 kg/s, cp*dT ~ 20.12 kJ/kg -> ~2500 W (NOT ~7500 W)
+        inputs_heat = ThermodynamicInputs(
+            t_in=20.0,
+            t_out=2.0,
+            rh_in=50.0,
+            has_rh_in=True,
+            t_ac_exit=40.0,
+            has_t_ac_exit=True,
+            solar_irradiance=0.0,
+            ac_power=800.0,
+            is_heating=True,
+            hvac_mode="heating",
+        )
+        perf_heat = calculate_ac_performance(inputs_heat, ac_max_cooling=3500.0, ac_airflow_m3h=370.0)
+        self.assertGreater(perf_heat.p_heating, 2200.0)
+        self.assertLess(perf_heat.p_heating, 2900.0)
+
+        # Cooling from 25°C (55% RH) to 12°C: w_exit clamped at 95% saturation at 12°C
+        inputs_cool = ThermodynamicInputs(
+            t_in=25.0,
+            t_out=32.0,
+            rh_in=55.0,
+            has_rh_in=True,
+            t_ac_exit=12.0,
+            has_t_ac_exit=True,
+            solar_irradiance=0.0,
+            ac_power=800.0,
+            is_heating=False,
+        )
+        perf_cool = calculate_ac_performance(inputs_cool, ac_max_cooling=3500.0, ac_airflow_m3h=370.0)
+        self.assertGreater(perf_cool.p_cooling, 2000.0)
+        self.assertLess(perf_cool.p_cooling, 3200.0)
+
+    def test_internal_heat_gain_shifts_equilibrium_and_required_power(self) -> None:
+        """Test that baseline internal heat gain affects equilibrium temp, p_env, and required HVAC power."""
+        inputs_base = ThermodynamicInputs(
+            t_in=20.0,
+            t_out=0.0,
+            solar_irradiance=0.0,
+            ac_power=0.0,
+            is_heating=True,
+            internal_heat_gain=0.0,
+        )
+        inputs_with_gain = ThermodynamicInputs(
+            t_in=20.0,
+            t_out=0.0,
+            solar_irradiance=0.0,
+            ac_power=0.0,
+            is_heating=True,
+            internal_heat_gain=120.0,
+        )
+        res_base = calculate_thermal_balance(self.geometry, inputs_base, 3350.0, 370.0)
+        res_gain = calculate_thermal_balance(self.geometry, inputs_with_gain, 3350.0, 370.0)
+
+        self.assertAlmostEqual(res_gain.p_internal, 120.0, delta=0.1)
+        self.assertAlmostEqual(res_gain.p_env - res_base.p_env, 120.0, delta=0.1)
+        self.assertGreater(res_gain.t_equilibrium, res_base.t_equilibrium + 15.0)
+        self.assertAlmostEqual(res_base.p_required_hvac - res_gain.p_required_hvac, 120.0, delta=0.1)
+
+    def test_external_shutters_preserve_incident_solar(self) -> None:
+        """Test that external shutters (g=0.0) still report non-zero p_solar_incident."""
+        inputs_ext = ThermodynamicInputs(
+            t_in=24.0,
+            t_out=30.0,
+            solar_irradiance=700.0,
+            ac_power=0.0,
+            curtains_closed=True,
+            curtain_type="external",
+        )
+        res = calculate_thermal_balance(self.geometry, inputs_ext, 3350.0, 370.0)
+        self.assertEqual(res.p_solar, 0.0)
+        self.assertGreater(res.p_solar_incident, 1000.0)
+
+    def test_erbs_and_cloud_coverage_diffuse_fraction(self) -> None:
+        """Test overcast sunlight is predominantly diffuse when cloud_coverage is high."""
+        _, p_dir, p_diff, _, _, is_direct = calculate_solar_radiation(
+            window_area=3.0,
+            solar_irradiance=80.0,
+            curtain_g_factor=0.70,
+            window_azimuth=180.0,
+            sun_elevation_deg=25.0,
+            sun_azimuth_deg=180.0,
+            has_sun_position=True,
+            cloud_coverage_pct=94.0,
+        )
+        self.assertTrue(is_direct)
+        self.assertGreater(p_diff, p_dir)
+
+    def test_ventilation_stack_effect_isotropic_wind_and_cap(self) -> None:
+        """Test stack effect in winter, isotropic wind when direction missing, and 15 ACH cap."""
+        inputs_stack = ThermodynamicInputs(
+            t_in=20.0,
+            t_out=0.0,
+            solar_irradiance=0.0,
+            ac_power=0.0,
+            window_is_open=True,
+            has_wind_speed=False,
+        )
+        res_stack = calculate_thermal_balance(self.geometry, inputs_stack, 3350.0, 370.0)
+        # 1.0 + 0.45 * sqrt(20) ~= 3.01 ACH
+        self.assertGreater(res_stack.ventilation_ach, 2.8)
+        self.assertLess(res_stack.ventilation_ach, 3.2)
+
+        # Wind speed without wind direction uses isotropic 0.35 factor
+        inputs_wind_nodir = ThermodynamicInputs(
+            t_in=20.0,
+            t_out=20.0,
+            solar_irradiance=0.0,
+            ac_power=0.0,
+            window_is_open=True,
+            has_wind_speed=True,
+            has_wind_dir=False,
+            wind_speed_ms=4.0,
+        )
+        res_nodir = calculate_thermal_balance(self.geometry, inputs_wind_nodir, 3350.0, 370.0)
+        # 1.0 + 4.0 * 1.5 * 0.35 = 3.1 ACH
+        self.assertAlmostEqual(res_nodir.ventilation_ach, 3.1, delta=0.05)
+
+        # Extreme gale wind is capped at 15.0 ACH
+        inputs_gale = ThermodynamicInputs(
+            t_in=20.0,
+            t_out=0.0,
+            solar_irradiance=0.0,
+            ac_power=0.0,
+            window_is_open=True,
+            has_wind_speed=True,
+            has_wind_dir=True,
+            wind_speed_ms=25.0,
+            wind_dir_deg=180.0,
+            window_azimuth=180.0,
+        )
+        res_gale = calculate_thermal_balance(self.geometry, inputs_gale, 3350.0, 370.0)
+        self.assertEqual(res_gale.ventilation_ach, 15.0)
+
 
 if __name__ == "__main__":
     unittest.main()
