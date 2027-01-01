@@ -21,20 +21,24 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.exceptions import ServiceValidationError
 
 from .const import (
+    DEFAULT_GLAZING_TYPE,
     DOMAIN,
     SERVICE_CALCULATE_COOLING_NEEDS,
+    SERVICE_GET_DIAGNOSTIC_REPORT,
     SERVICE_RECALIBRATE_K_FACTOR,
     SERVICE_RESET_ACCUMULATORS,
 )
 from .coordinator import ThermalBalanceCoordinator
 from .model import (
-    CURTAIN_TYPE_FACTORS,
+    GLAZING_SPECS,
     RoomGeometry,
     ThermodynamicInputs,
     calculate_ac_performance,
+    calculate_curtain_optical_factors,
     calculate_equilibrium_temperature,
     calculate_required_hvac_power,
     calculate_solar_radiation,
+    evaluate_prbc_precool_preheat,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -149,8 +153,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         hlc = coord.hlc_closed if coord else geometry.hlc_theoretical
 
         curtain_type = coord.curtain_type if coord else "roller_gaps"
-        curtain_factors = CURTAIN_TYPE_FACTORS.get(curtain_type, CURTAIN_TYPE_FACTORS["roller_gaps"])
-        curtain_g = curtain_factors[0] if curtains_closed else 0.70
+        glazing_type = coord.glazing_type if coord else DEFAULT_GLAZING_TYPE
+        elevation_m = coord.elevation_m if coord else 0.0
+        glazing_spec = GLAZING_SPECS.get(glazing_type, GLAZING_SPECS[DEFAULT_GLAZING_TYPE])
+        curtain_g, *_ = calculate_curtain_optical_factors(
+            curtain_type=curtain_type,
+            curtains_closed=curtains_closed,
+            g0_window=glazing_spec.g0,
+        )
 
         window_azimuth = coord.window_azimuth if coord else 0.0
         sun_elevation = 0.0
@@ -180,6 +190,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             sun_elevation_deg=sun_elevation,
             sun_azimuth_deg=sun_azimuth,
             has_sun_position=has_sun_position,
+            glazing_type=glazing_type,
+            apply_angular_shgc=True,
         )
 
         p_req = calculate_required_hvac_power(
@@ -211,10 +223,25 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             sun_azimuth_deg=sun_azimuth,
             has_sun_position=has_sun_position,
             is_heating=False,
+            elevation_m=elevation_m,
+            glazing_type=glazing_type,
         )
         ac_perf = calculate_ac_performance(model_inputs, ac_max, ac_airflow)
         cop_est = ac_perf.cop if ac_perf.cop > 0 else 3.2
         elec_power = p_req / cop_est if cop_est > 0 else 0.0
+        tau_hours = geometry.tau_hours(hlc)
+        from homeassistant.util import dt as dt_util
+        now_local = dt_util.now()
+        prbc = evaluate_prbc_precool_preheat(
+            hour_local=now_local.hour,
+            t_in=coord.t_in_val if coord else t_target,
+            t_out=t_out,
+            t_target=t_target,
+            p_solar=p_solar,
+            is_heating=False,
+            tau_hours=tau_hours,
+            current_rate=coord.electricity_rate if coord else 0.0,
+        )
 
         return {
             "required_power_w": round(p_req, 1),
@@ -222,7 +249,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             "cooling_load_fraction": round(load_fraction, 2),
             "estimated_cop": round(cop_est, 2),
             "estimated_elec_power_w": round(elec_power, 1),
+            "tau_hours": round(tau_hours, 2),
+            "prbc_mode": prbc.mode,
+            "recommended_setpoint_offset_c": prbc.setpoint_offset_c,
         }
+
+    async def handle_get_diagnostic_report(call: ServiceCall) -> ServiceResponse:
+        coordinators = _get_coordinators(call)
+        coord = coordinators[0]
+        return coord.engine.build_diagnostic_report()
 
     hass.services.async_register(
         DOMAIN,
@@ -241,6 +276,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         SERVICE_CALCULATE_COOLING_NEEDS,
         handle_calculate_cooling_needs,
         schema=CALCULATE_NEEDS_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_DIAGNOSTIC_REPORT,
+        handle_get_diagnostic_report,
+        schema=RESET_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
 

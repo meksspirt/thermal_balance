@@ -19,6 +19,7 @@ from custom_components.thermal_balance.binary_sensor import (
     ThermalBalanceBinarySensor,
 )
 from custom_components.thermal_balance.const import (
+    BINARY_SENSOR_CONDENSATION_MOLD_RISK,
     BINARY_SENSOR_RECOMMEND_CLOSE_CURTAINS,
     BINARY_SENSOR_RECOMMEND_OPEN_WINDOW,
     CONF_AC_MAX_COOLING,
@@ -28,9 +29,12 @@ from custom_components.thermal_balance.const import (
     CONF_ROOM_AREA,
     CONF_SENSOR_AC_POWER,
     CONF_SENSOR_ILLUMINANCE,
+    CONF_SENSOR_RH_IN,
+    CONF_SENSOR_RH_OUT,
     CONF_SENSOR_T_IN,
     CONF_SENSOR_T_OUT,
     CONF_SENSOR_WEATHER,
+    CONF_U_WINDOW,
     DOMAIN,
     HVAC_MODE_COOLING,
     HVAC_MODE_HEATING,
@@ -179,9 +183,25 @@ class TestThermalBalanceBugFixes(unittest.TestCase):
         """Bug 4: Test calculate_cooling_needs uses model.py calculations taking curtain type into account."""
         asyncio.run(async_setup(self.hass, {}))
 
-        # Run service with blackout curtains
+        # Run service with reflective light blackout curtains
+        self.coordinator.curtain_type = "blackout_light"
+        resp_light = asyncio.run(
+            self.hass.services.async_call(
+                DOMAIN,
+                SERVICE_CALCULATE_COOLING_NEEDS,
+                {
+                    "entry_id": self.entry.entry_id,
+                    "target_temperature": 23.0,
+                    "outdoor_temperature": 32.0,
+                    "solar_irradiance": 600.0,
+                    "curtains_closed": True,
+                },
+            )
+        )
+
+        # Run service with dark indoor blackout curtains
         self.coordinator.curtain_type = "blackout"
-        resp_blackout = asyncio.run(
+        resp_dark = asyncio.run(
             self.hass.services.async_call(
                 DOMAIN,
                 SERVICE_CALCULATE_COOLING_NEEDS,
@@ -195,9 +215,9 @@ class TestThermalBalanceBugFixes(unittest.TestCase):
             )
         )
 
-        # Run service with roller gaps curtains
-        self.coordinator.curtain_type = "roller_gaps"
-        resp_roller = asyncio.run(
+        # Run service with external roller shutters
+        self.coordinator.curtain_type = "external"
+        resp_external = asyncio.run(
             self.hass.services.async_call(
                 DOMAIN,
                 SERVICE_CALCULATE_COOLING_NEEDS,
@@ -211,11 +231,11 @@ class TestThermalBalanceBugFixes(unittest.TestCase):
             )
         )
 
-        # Blackout curtains block more solar radiation (g=0.15) than roller_gaps (g=0.35),
-        # so blackout must require LESS cooling power than roller_gaps.
-        self.assertLess(resp_blackout["required_power_w"], resp_roller["required_power_w"])
-        self.assertLess(resp_blackout["equilibrium_temperature_c"], resp_roller["equilibrium_temperature_c"])
-        self.assertGreater(resp_blackout["estimated_cop"], 1.5)
+        # ISO 15099: external < reflective light blackout < dark indoor blackout
+        self.assertLess(resp_external["required_power_w"], resp_light["required_power_w"])
+        self.assertLess(resp_light["required_power_w"], resp_dark["required_power_w"])
+        self.assertLess(resp_external["equilibrium_temperature_c"], resp_dark["equilibrium_temperature_c"])
+        self.assertGreater(resp_dark["estimated_cop"], 1.5)
 
     def test_binary_sensor_close_curtains_savings_attributes(self) -> None:
         """Bug 4: Test that binary_sensor recommend_close_curtains attributes compute savings accurately."""
@@ -234,9 +254,10 @@ class TestThermalBalanceBugFixes(unittest.TestCase):
         self.assertIn("potential_heat_reduction_w", attrs)
         self.assertIn("potential_daily_savings", attrs)
 
-        # For blackout, saved_fraction is 0.65 (vs roller_gaps 0.52)
+        # ISO 15099: saved_fraction is derived from CURTAIN_OPTICAL_SPECS
         saved_fraction = CURTAIN_TYPE_FACTORS["blackout"][1]
-        self.assertEqual(saved_fraction, 0.65)
+        self.assertGreater(saved_fraction, 0.20)
+        self.assertLess(saved_fraction, CURTAIN_TYPE_FACTORS["external"][1])
 
         # With solar radiation entering, reduction must be positive
         self.assertGreater(attrs["potential_heat_reduction_w"], 0.0)
@@ -473,7 +494,46 @@ class TestThermalBalanceBugFixes(unittest.TestCase):
             card_js = f.read()
         self.assertIn("_open_window_recommended", card_js)
         self.assertIn("_close_curtains_recommended", card_js)
+        self.assertIn("_operative_temperature", card_js)
+        self.assertIn("_recommend_precool_preheat", card_js)
         self.assertFalse(os.path.exists(dup_path))
+
+    def test_condensation_mold_risk_and_humidity_blocked_window_advice(self) -> None:
+        """Verify ISO 13788 condensation/mold binary sensor and enthalpy-blocked window advice."""
+        entry = MockConfigEntry(
+            data={
+                **self.entry_data,
+                CONF_U_WINDOW: 2.8,
+                CONF_SENSOR_RH_IN: "sensor.rh_in",
+                CONF_SENSOR_RH_OUT: "sensor.rh_out",
+            },
+            options={},
+        )
+        coord = ThermalBalanceCoordinator(self.hass, entry)
+
+        mold_desc = next(d for d in BINARY_SENSOR_TYPES if d.key == BINARY_SENSOR_CONDENSATION_MOLD_RISK)
+        mold_entity = ThermalBalanceBinarySensor(coord, mold_desc, entry)
+        win_desc = next(d for d in BINARY_SENSOR_TYPES if d.key == BINARY_SENSOR_RECOMMEND_OPEN_WINDOW)
+        win_entity = ThermalBalanceBinarySensor(coord, win_desc, entry)
+
+        # Cold winter with high indoor RH -> condensation/mold risk ON
+        coord.t_in_val = 21.0
+        coord.t_out_val = -10.0
+        coord.rh_in_val = 65.0
+        coord.recalculate()
+        self.assertTrue(mold_entity.is_on)
+        self.assertIn("Condensation risk", mold_entity.extra_state_attributes["advice"])
+
+        # Muggy summer evening cooler than indoor -> open window blocked by humidity
+        coord.hvac_mode = HVAC_MODE_COOLING
+        coord.t_in_val = 24.0
+        coord.rh_in_val = 45.0
+        coord.t_out_val = 22.0
+        coord.rh_out_val = 90.0
+        coord.recalculate()
+        self.assertFalse(win_entity.is_on)
+        self.assertTrue(win_entity.extra_state_attributes["blocked_by_humidity"])
+        self.assertIn("too humid", win_entity.extra_state_attributes["advice"])
 
 
 if __name__ == "__main__":

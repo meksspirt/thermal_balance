@@ -61,3 +61,13 @@ calculate_cooling_needs:
       default: false
       selector:
         boolean:
+
+get_diagnostic_report:
+  name: Get Diagnostic Report
+  description: Return a structured read-only thermal diagnosis (temperatures, comfort, heat balance drivers, recommendations, and EMHASS parameters) suitable for Home Assistant Assist and MCP tools.
+  fields:
+    entry_id:
+      name: Config Entry ID
+      description: Optional Thermal Balance entry ID (defaults to first active instance).
+      selector:
+        text:

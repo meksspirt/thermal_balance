@@ -77,6 +77,21 @@
       },
       "shading_daily_savings": {
         "default": "mdi:piggy-bank"
+      },
+      "operative_temperature": {
+        "default": "mdi:thermometer-check"
+      },
+      "thermal_resistance_r": {
+        "default": "mdi:omega"
+      },
+      "thermal_capacity_c": {
+        "default": "mdi:battery-high"
+      },
+      "thermal_time_constant_tau": {
+        "default": "mdi:timer-sand"
+      },
+      "effective_solar_aperture": {
+        "default": "mdi:window-open-variant"
       }
     },
     "binary_sensor": {
@@ -88,6 +103,12 @@
       },
       "insufficient_cooling_capacity": {
         "default": "mdi:alert-circle-outline"
+      },
+      "condensation_mold_risk": {
+        "default": "mdi:water-alert"
+      },
+      "recommend_precool_preheat": {
+        "default": "mdi:clock-fast"
       }
     }
   },
@@ -100,6 +121,9 @@
     },
     "calculate_cooling_needs": {
       "service": "mdi:calculator-variant"
+    },
+    "get_diagnostic_report": {
+      "service": "mdi:clipboard-text-outline"
     }
   }
 }

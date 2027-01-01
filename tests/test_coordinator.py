@@ -14,19 +14,25 @@ setup_mock_homeassistant()
 
 from custom_components.thermal_balance.coordinator import ThermalBalanceCoordinator
 from custom_components.thermal_balance.const import (
+    BINARY_SENSOR_RECOMMEND_OPEN_WINDOW,
     CONF_AC_MAX_COOLING,
     CONF_CURTAIN_TYPE,
     CONF_ELECTRICITY_RATE,
+    CONF_GLAZING_TYPE,
     CONF_HVAC_MODE,
     CONF_ROOM_AREA,
     CONF_SENSOR_AC_POWER,
     CONF_SENSOR_ILLUMINANCE,
+    CONF_SENSOR_INTERNAL_POWER,
+    CONF_SENSOR_RH_IN,
     CONF_SENSOR_SOLAR,
+    CONF_SENSOR_T_ADJACENT,
     CONF_SENSOR_T_IN,
     CONF_SENSOR_T_OUT,
     CONF_SENSOR_WEATHER,
     CONF_SENSOR_WINDOW,
     CONF_USE_EMPIRICAL_HLC,
+    GLAZING_TYPE_LOW_E_TRIPLE,
     HVAC_MODE_COOLING,
     HVAC_MODE_HEATING,
     SENSOR_DAILY_THERMAL_BALANCE,
@@ -304,15 +310,18 @@ class TestThermalBalanceCoordinator(unittest.TestCase):
         """Test Store persistence, climate target reading, and publish deadband on jitter."""
         import asyncio
 
-        # Climate thermostat setpoint overrides default 23.0°C
-        self.hass.states.set("climate.room_ac", "heat", {"temperature": 20.0, "hvac_action": "heating"})
-        self.coordinator.sensor_climate = "climate.room_ac"
+        # Climate thermostat setpoint overrides default 23.0°C (so required power is strictly lower for 20°C)
         self.coordinator.hvac_mode = HVAC_MODE_HEATING
         self.coordinator.t_in_val = 19.5
         self.coordinator.t_out_val = 2.0
+        self.coordinator.sensor_climate = ""
         self.coordinator.recalculate()
-        # With target 20°C and HLC 6.02, required power ~ 6.02 * 18 = ~108 W (vs ~126 W for 23°C)
-        self.assertLess(self.coordinator.data[SENSOR_REQUIRED_AC_POWER], 115.0)
+        req_default_23 = self.coordinator.data[SENSOR_REQUIRED_AC_POWER]
+
+        self.hass.states.set("climate.room_ac", "heat", {"temperature": 20.0, "hvac_action": "heating"})
+        self.coordinator.sensor_climate = "climate.room_ac"
+        self.coordinator.recalculate()
+        self.assertLess(self.coordinator.data[SENSOR_REQUIRED_AC_POWER], req_default_23)
 
         # Save state to Store and reload into a fresh coordinator
         self.coordinator.total_heat_lost = 4.25
@@ -349,6 +358,100 @@ class TestThermalBalanceCoordinator(unittest.TestCase):
         coord2.t_in_val = 21.00
         coord2.recalculate()
         self.assertEqual(len(calls), 2)  # Significant change publishes!
+
+    def test_store_persists_ukf_state(self) -> None:
+        """Test HA Store roundtrip persists and restores UKF T_mass and Q_dist."""
+        import asyncio
+
+        self.coordinator.engine.ukf.restore(21.5, 22.8, 7.5, 180.0)
+        asyncio.run(self.coordinator.async_save_storage())
+
+        coord2 = ThermalBalanceCoordinator(self.hass, self.entry)
+        coord2._store = self.coordinator._store
+        asyncio.run(coord2.async_load_storage())
+        self.assertAlmostEqual(coord2.engine.ukf.t_mass_c, 22.8, places=2)
+        self.assertAlmostEqual(coord2.engine.ukf.k_est_w_k, 7.5, places=2)
+        self.assertAlmostEqual(coord2.engine.ukf.q_disturbance_w, 180.0, places=1)
+        self.assertTrue(coord2.engine._ukf_initialized)
+
+    def test_weather_fallbacks_elevation_and_glazing_type(self) -> None:
+        """Test weather.* fallback for RH/wind/bearing, elevation propagation, and glazing_type."""
+        self.hass.config.elevation = 1500.0
+        entry = MockConfigEntry(
+            data={
+                **self.entry_data,
+                CONF_SENSOR_RH_IN: "sensor.rh_in",
+                CONF_GLAZING_TYPE: GLAZING_TYPE_LOW_E_TRIPLE,
+            }
+        )
+        coord = ThermalBalanceCoordinator(self.hass, entry)
+        self.assertEqual(coord.elevation_m, 1500.0)
+        self.assertEqual(coord.glazing_type, GLAZING_TYPE_LOW_E_TRIPLE)
+
+        # Weather entity provides humidity, wind_speed, wind_bearing (no dedicated sensors configured)
+        self.hass.states.set(
+            "weather.forecast",
+            "cloudy",
+            {
+                "cloud_coverage": 80,
+                "humidity": 90,
+                "wind_speed": 18.0,
+                "wind_speed_unit": "km/h",
+                "wind_bearing": "S",
+            },
+        )
+        coord.t_in_val = 24.0
+        coord.rh_in_val = 45.0
+        coord.t_out_val = 22.0
+        coord.window_is_open = True
+        coord.recalculate()
+
+        heat_attrs = coord.extra_attributes[SENSOR_INSTANT_HEAT_GAIN]
+        self.assertEqual(heat_attrs["glazing_type"], GLAZING_TYPE_LOW_E_TRIPLE)
+        self.assertEqual(heat_attrs["elevation_m"], 1500.0)
+        self.assertAlmostEqual(heat_attrs["air_density_kg_m3"], 0.99, delta=0.05)
+        self.assertEqual(heat_attrs["wind_speed_ms"], 5.0)
+        self.assertEqual(heat_attrs["wind_dir_deg"], 180.0)
+
+        win_attrs = coord.extra_attributes[BINARY_SENSOR_RECOMMEND_OPEN_WINDOW]
+        self.assertTrue(win_attrs["enthalpy_economizer_active"])
+        self.assertIsNotNone(win_attrs["enthalpy_out_kj_kg"])
+
+    def test_internal_power_and_adjacent_temperature_sensors(self) -> None:
+        """Test dynamic internal power sensor (kW->W conversion) and adjacent room temperature sensor."""
+        from unittest.mock import MagicMock
+
+        entry = MockConfigEntry(
+            data={
+                **self.entry_data,
+                CONF_SENSOR_INTERNAL_POWER: "sensor.room_plug_power",
+                CONF_SENSOR_T_ADJACENT: "sensor.hallway_temp",
+            }
+        )
+        coord = ThermalBalanceCoordinator(self.hass, entry)
+        self.assertTrue(coord.has_internal_power_sensor)
+        self.assertTrue(coord.has_t_adjacent_sensor)
+
+        self.hass.states.set("sensor.indoor_temp", "22.0")
+        self.hass.states.set("sensor.outdoor_temp", "22.0")
+        self.hass.states.set("sensor.ac_power", "0.0")
+        self.hass.states.set("sensor.room_plug_power", "0.25", {"unit_of_measurement": "kW"})
+        self.hass.states.set("sensor.hallway_temp", "17.0")
+        coord._read_initial_states()
+        coord.recalculate()
+
+        heat_attrs = coord.extra_attributes[SENSOR_INSTANT_HEAT_GAIN]
+        self.assertAlmostEqual(heat_attrs["p_internal_sensor_w"], 250.0, delta=0.1)
+        self.assertEqual(heat_attrs["t_adjacent_c"], 17.0)
+        self.assertLess(heat_attrs["p_adjacent_w"], 0.0)
+
+        # Live state update to adjacent temp above indoor flips flux positive
+        ev_adj = MagicMock()
+        ev_adj.data = {"entity_id": "sensor.hallway_temp", "new_state": MockState("25.0")}
+        coord._async_handle_state_change(ev_adj)
+        heat_attrs_after = coord.extra_attributes[SENSOR_INSTANT_HEAT_GAIN]
+        self.assertEqual(heat_attrs_after["t_adjacent_c"], 25.0)
+        self.assertGreater(heat_attrs_after["p_adjacent_w"], 0.0)
 
 
 if __name__ == "__main__":

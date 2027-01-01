@@ -73,8 +73,9 @@ class MockStateMachine:
 class MockConfig:
     """Mock Home Assistant config."""
 
-    def __init__(self, currency: str = "USD") -> None:
+    def __init__(self, currency: str = "USD", elevation: float = 0.0) -> None:
         self.currency = currency
+        self.elevation = elevation
 
 
 class MockServiceRegistry:
@@ -408,6 +409,7 @@ def setup_mock_homeassistant() -> None:
         PROBLEM = "problem"
         WINDOW = "window"
         RUNNING = "running"
+        MOISTURE = "moisture"
 
     @dataclass(frozen=True, kw_only=True)
     class MockBinarySensorEntityDescription:

@@ -12,6 +12,7 @@
           "window_azimuth": "Window Facing Azimuth (0°=N, 90°=E, 180°=S, 270°=W)",
           "u_wall": "Wall Thermal Transmittance U (W/m²·K)",
           "u_window": "Window Thermal Transmittance U (W/m²·K)",
+          "glazing_type": "Window Glazing Type (Angular SHGC)",
           "use_empirical_hlc": "Auto-calibrate K-Factor (Empirical Measurement)",
           "internal_heat_gain": "Baseline Internal Heat Gain (W)"
         },
@@ -23,6 +24,7 @@
           "window_azimuth": "Compass direction the primary windows face (0°=North, 90°=East, 180°=South, 270°=West).",
           "u_wall": "Wall heat transfer coefficient (lower means better insulation, e.g. 0.20-0.35 W/m²·K).",
           "u_window": "Window glazing heat transfer coefficient (e.g. 1.1 W/m²·K for double-glazed low-e windows).",
+          "glazing_type": "Glazing coating category for Karlsson & Roos (2000) angular SHGC calculation (g0 and coating attenuation at oblique sun angles).",
           "use_empirical_hlc": "Enable dynamic learning of real-world room heat loss coefficient based on live thermal response.",
           "internal_heat_gain": "Constant indoor heat gains from occupants, appliances, electronics, or adjacent heated rooms (0 W to disable, ~80-150 W typical for an occupied apartment room)."
         }
@@ -43,7 +45,7 @@
           "hvac_mode": "Primary operational mode: Cooling (summer), Heating (winter heat pump), or Auto (follows thermostat/temperature delta).",
           "ac_max_cooling": "Maximum thermal cooling/heating capacity of the AC unit in Watts (from manufacturer datasheet, e.g. 3350 W).",
           "ac_airflow": "Volumetric airflow rate of the indoor AC blower in m³/h (e.g. 370 m³/h).",
-          "curtain_type": "Installed window covering type (Blackout curtains block ~93% solar heat gain, Roller blinds ~74%).",
+          "curtain_type": "Installed window covering type per ISO 15099 (external shutters block ~97%, reflective indoor blackout ~70%, roller blinds ~50%, dark indoor blackout ~39%).",
           "electricity_rate": "Price per kWh of electrical energy to calculate running costs and shading financial savings.",
           "currency_symbol": "Currency symbol to display on cost and savings sensors (e.g. $, €, ₴, £).",
           "illuminance_threshold": "Indoor illuminance level below which curtains are considered closed during daylight hours (default 150 lx)."
@@ -65,22 +67,26 @@
           "sensor_rh_in": "Indoor Relative Humidity Sensor (%, Optional)",
           "sensor_rh_out": "Outdoor Relative Humidity Sensor (%, Optional)",
           "sensor_wind_speed": "Wind Speed Sensor (m/s, Optional)",
-          "sensor_wind_direction": "Wind Direction Sensor (degrees, Optional)"
+          "sensor_wind_direction": "Wind Direction Sensor (degrees, Optional)",
+          "sensor_internal_power": "Room Appliances Power Sensor (W/kW, Optional)",
+          "sensor_t_adjacent": "Adjacent Room / Corridor Temperature Sensor (Optional)"
         },
         "data_description": {
           "sensor_t_in": "Sensor providing real-time room indoor air temperature in °C.",
           "sensor_t_out": "Sensor providing outdoor ambient air temperature in °C.",
           "sensor_ac_power": "Power meter sensor measuring real-time electrical wattage consumed by the AC unit (in Watts).",
           "sensor_climate": "Climate entity to automatically follow active heating/cooling state in Auto mode.",
-          "sensor_solar": "Pyranometer sensor measuring global solar radiation in W/m² (optional: if omitted, Clear-Sky model calculates it).",
-          "sensor_weather": "Weather provider entity to factor cloud coverage into solar irradiance calculations.",
+          "sensor_solar": "Global solar irradiance sensor in W/m² (supports pyranometers and ha-open-meteo-solar-forecast sensors; if empty, Ineichen-Perez clear-sky model calculates it using Home Assistant elevation).",
+          "sensor_weather": "Weather provider entity for cloud cover and automatic fallback for outdoor humidity, wind speed, and wind bearing when dedicated sensors are not configured.",
           "sensor_window": "Binary sensor detecting open/closed window state for natural ventilation airflow calculations.",
           "sensor_illuminance": "Indoor light sensor used to automatically detect when window curtains are drawn during daylight.",
           "sensor_t_ac_exit": "Temperature sensor placed at the indoor unit supply air louver to measure direct AC heat extraction.",
           "sensor_rh_in": "Indoor humidity sensor used for enthalpy, dew point, and condensate moisture calculations.",
           "sensor_rh_out": "Outdoor relative humidity sensor used for psychrometric calculations.",
           "sensor_wind_speed": "Anemometer sensor providing outdoor wind speed for stack and wind pressure ventilation calculations.",
-          "sensor_wind_direction": "Wind vane sensor providing compass direction (0-360°) to calculate direct wind pressure on windows."
+          "sensor_wind_direction": "Wind vane sensor providing compass direction (0-360°) to calculate direct wind pressure on windows.",
+          "sensor_internal_power": "Power meter sensor (W or kW) measuring live electrical appliances/lighting heat gain inside the room (added to baseline internal_heat_gain).",
+          "sensor_t_adjacent": "Temperature sensor in an adjacent hallway, corridor, or neighboring apartment zone so internal wall heat transfer does not bias external K-factor calibration."
         }
       },
       "reconfigure": {
@@ -94,6 +100,7 @@
           "window_azimuth": "Window Facing Azimuth (0°=N, 90°=E, 180°=S, 270°=W)",
           "u_wall": "Wall Thermal Transmittance U (W/m²·K)",
           "u_window": "Window Thermal Transmittance U (W/m²·K)",
+          "glazing_type": "Window Glazing Type (Angular SHGC)",
           "use_empirical_hlc": "Auto-calibrate K-Factor (Empirical Measurement)",
           "internal_heat_gain": "Baseline Internal Heat Gain (W)"
         },
@@ -105,6 +112,7 @@
           "window_azimuth": "Compass direction the primary windows face (0°=North, 90°=East, 180°=South, 270°=West).",
           "u_wall": "Wall heat transfer coefficient (lower means better insulation, e.g. 0.20-0.35 W/m²·K).",
           "u_window": "Window glazing heat transfer coefficient (e.g. 1.1 W/m²·K for double-glazed low-e windows).",
+          "glazing_type": "Glazing coating category for Karlsson & Roos (2000) angular SHGC calculation (g0 and coating attenuation at oblique sun angles).",
           "use_empirical_hlc": "Enable dynamic learning of real-world room heat loss coefficient based on live thermal response.",
           "internal_heat_gain": "Constant indoor heat gains from occupants, appliances, electronics, or adjacent heated rooms (0 W to disable, ~80-150 W typical for an occupied apartment room)."
         }
@@ -125,7 +133,7 @@
           "hvac_mode": "Primary operational mode: Cooling (summer), Heating (winter heat pump), or Auto (follows thermostat/temperature delta).",
           "ac_max_cooling": "Maximum thermal cooling/heating capacity of the AC unit in Watts (from manufacturer datasheet, e.g. 3350 W).",
           "ac_airflow": "Volumetric airflow rate of the indoor AC blower in m³/h (e.g. 370 m³/h).",
-          "curtain_type": "Installed window covering type (Blackout curtains block ~93% solar heat gain, Roller blinds ~74%).",
+          "curtain_type": "Installed window covering type per ISO 15099 (external shutters block ~97%, reflective indoor blackout ~70%, roller blinds ~50%, dark indoor blackout ~39%).",
           "electricity_rate": "Price per kWh of electrical energy to calculate running costs and shading financial savings.",
           "currency_symbol": "Currency symbol to display on cost and savings sensors (e.g. $, €, ₴, £).",
           "illuminance_threshold": "Indoor illuminance level below which curtains are considered closed during daylight hours (default 150 lx)."
@@ -147,22 +155,26 @@
           "sensor_rh_in": "Indoor Relative Humidity Sensor (%, Optional)",
           "sensor_rh_out": "Outdoor Relative Humidity Sensor (%, Optional)",
           "sensor_wind_speed": "Wind Speed Sensor (m/s, Optional)",
-          "sensor_wind_direction": "Wind Direction Sensor (degrees, Optional)"
+          "sensor_wind_direction": "Wind Direction Sensor (degrees, Optional)",
+          "sensor_internal_power": "Room Appliances Power Sensor (W/kW, Optional)",
+          "sensor_t_adjacent": "Adjacent Room / Corridor Temperature Sensor (Optional)"
         },
         "data_description": {
           "sensor_t_in": "Sensor providing real-time room indoor air temperature in °C.",
           "sensor_t_out": "Sensor providing outdoor ambient air temperature in °C.",
           "sensor_ac_power": "Power meter sensor measuring real-time electrical wattage consumed by the AC unit (in Watts).",
           "sensor_climate": "Climate entity to automatically follow active heating/cooling state in Auto mode.",
-          "sensor_solar": "Pyranometer sensor measuring global solar radiation in W/m² (optional: if omitted, Clear-Sky model calculates it).",
-          "sensor_weather": "Weather provider entity to factor cloud coverage into solar irradiance calculations.",
+          "sensor_solar": "Global solar irradiance sensor in W/m² (supports pyranometers and ha-open-meteo-solar-forecast sensors; if empty, Ineichen-Perez clear-sky model calculates it using Home Assistant elevation).",
+          "sensor_weather": "Weather provider entity for cloud cover and automatic fallback for outdoor humidity, wind speed, and wind bearing when dedicated sensors are not configured.",
           "sensor_window": "Binary sensor detecting open/closed window state for natural ventilation airflow calculations.",
           "sensor_illuminance": "Indoor light sensor used to automatically detect when window curtains are drawn during daylight.",
           "sensor_t_ac_exit": "Temperature sensor placed at the indoor unit supply air louver to measure direct AC heat extraction.",
           "sensor_rh_in": "Indoor humidity sensor used for enthalpy, dew point, and condensate moisture calculations.",
           "sensor_rh_out": "Outdoor relative humidity sensor used for psychrometric calculations.",
           "sensor_wind_speed": "Anemometer sensor providing outdoor wind speed for stack and wind pressure ventilation calculations.",
-          "sensor_wind_direction": "Wind vane sensor providing compass direction (0-360°) to calculate direct wind pressure on windows."
+          "sensor_wind_direction": "Wind vane sensor providing compass direction (0-360°) to calculate direct wind pressure on windows.",
+          "sensor_internal_power": "Power meter sensor (W or kW) measuring live electrical appliances/lighting heat gain inside the room (added to baseline internal_heat_gain).",
+          "sensor_t_adjacent": "Temperature sensor in an adjacent hallway, corridor, or neighboring apartment zone so internal wall heat transfer does not bias external K-factor calibration."
         }
       }
     },
@@ -187,6 +199,7 @@
           "window_azimuth": "Window Facing Azimuth (0°=N, 90°=E, 180°=S, 270°=W)",
           "u_wall": "Wall Thermal Transmittance U (W/m²·K)",
           "u_window": "Window Thermal Transmittance U (W/m²·K)",
+          "glazing_type": "Window Glazing Type (Angular SHGC)",
           "use_empirical_hlc": "Auto-calibrate K-Factor (Empirical Measurement)",
           "internal_heat_gain": "Baseline Internal Heat Gain (W)"
         },
@@ -198,6 +211,7 @@
           "window_azimuth": "Compass direction the primary windows face (0°=North, 90°=East, 180°=South, 270°=West).",
           "u_wall": "Wall heat transfer coefficient (lower means better insulation, e.g. 0.20-0.35 W/m²·K).",
           "u_window": "Window glazing heat transfer coefficient (e.g. 1.1 W/m²·K for double-glazed low-e windows).",
+          "glazing_type": "Glazing coating category for Karlsson & Roos (2000) angular SHGC calculation (g0 and coating attenuation at oblique sun angles).",
           "use_empirical_hlc": "Enable dynamic learning of real-world room heat loss coefficient based on live thermal response.",
           "internal_heat_gain": "Constant indoor heat gains from occupants, appliances, electronics, or adjacent heated rooms (0 W to disable, ~80-150 W typical for an occupied apartment room)."
         }
@@ -218,7 +232,7 @@
           "hvac_mode": "Primary operational mode: Cooling (summer), Heating (winter heat pump), or Auto (follows thermostat/temperature delta).",
           "ac_max_cooling": "Maximum thermal cooling/heating capacity of the AC unit in Watts (from manufacturer datasheet, e.g. 3350 W).",
           "ac_airflow": "Volumetric airflow rate of the indoor AC blower in m³/h (e.g. 370 m³/h).",
-          "curtain_type": "Installed window covering type (Blackout curtains block ~93% solar heat gain, Roller blinds ~74%).",
+          "curtain_type": "Installed window covering type per ISO 15099 (external shutters block ~97%, reflective indoor blackout ~70%, roller blinds ~50%, dark indoor blackout ~39%).",
           "electricity_rate": "Price per kWh of electrical energy to calculate running costs and shading financial savings.",
           "currency_symbol": "Currency symbol to display on cost and savings sensors (e.g. $, €, ₴, £).",
           "illuminance_threshold": "Indoor illuminance level below which curtains are considered closed during daylight hours (default 150 lx)."
@@ -240,22 +254,26 @@
           "sensor_rh_in": "Indoor Relative Humidity Sensor (%, Optional)",
           "sensor_rh_out": "Outdoor Relative Humidity Sensor (%, Optional)",
           "sensor_wind_speed": "Wind Speed Sensor (m/s, Optional)",
-          "sensor_wind_direction": "Wind Direction Sensor (degrees, Optional)"
+          "sensor_wind_direction": "Wind Direction Sensor (degrees, Optional)",
+          "sensor_internal_power": "Room Appliances Power Sensor (W/kW, Optional)",
+          "sensor_t_adjacent": "Adjacent Room / Corridor Temperature Sensor (Optional)"
         },
         "data_description": {
           "sensor_t_in": "Sensor providing real-time room indoor air temperature in °C.",
           "sensor_t_out": "Sensor providing outdoor ambient air temperature in °C.",
           "sensor_ac_power": "Power meter sensor measuring real-time electrical wattage consumed by the AC unit (in Watts).",
           "sensor_climate": "Climate entity to automatically follow active heating/cooling state in Auto mode.",
-          "sensor_solar": "Pyranometer sensor measuring global solar radiation in W/m² (optional: if omitted, Clear-Sky model calculates it).",
-          "sensor_weather": "Weather provider entity to factor cloud coverage into solar irradiance calculations.",
+          "sensor_solar": "Global solar irradiance sensor in W/m² (supports pyranometers and ha-open-meteo-solar-forecast sensors; if empty, Ineichen-Perez clear-sky model calculates it using Home Assistant elevation).",
+          "sensor_weather": "Weather provider entity for cloud cover and automatic fallback for outdoor humidity, wind speed, and wind bearing when dedicated sensors are not configured.",
           "sensor_window": "Binary sensor detecting open/closed window state for natural ventilation airflow calculations.",
           "sensor_illuminance": "Indoor light sensor used to automatically detect when window curtains are drawn during daylight.",
           "sensor_t_ac_exit": "Temperature sensor placed at the indoor unit supply air louver to measure direct AC heat extraction.",
           "sensor_rh_in": "Indoor humidity sensor used for enthalpy, dew point, and condensate moisture calculations.",
           "sensor_rh_out": "Outdoor relative humidity sensor used for psychrometric calculations.",
           "sensor_wind_speed": "Anemometer sensor providing outdoor wind speed for stack and wind pressure ventilation calculations.",
-          "sensor_wind_direction": "Wind vane sensor providing compass direction (0-360°) to calculate direct wind pressure on windows."
+          "sensor_wind_direction": "Wind vane sensor providing compass direction (0-360°) to calculate direct wind pressure on windows.",
+          "sensor_internal_power": "Power meter sensor (W or kW) measuring live electrical appliances/lighting heat gain inside the room (added to baseline internal_heat_gain).",
+          "sensor_t_adjacent": "Temperature sensor in an adjacent hallway, corridor, or neighboring apartment zone so internal wall heat transfer does not bias external K-factor calibration."
         }
       }
     }
@@ -274,7 +292,8 @@
         "name": "Curtain Type",
         "state": {
           "roller_gaps": "Roller Blinds (Gaps)",
-          "blackout": "Blackout Curtains",
+          "blackout": "Dark Blackout Curtains (Indoor)",
+          "blackout_light": "Reflective / Light Blackout (Indoor)",
           "standard": "Standard Fabric Curtains",
           "blinds": "Venetian Blinds",
           "external": "External Shutters / Jalousie"
@@ -345,6 +364,21 @@
       },
       "shading_daily_savings": {
         "name": "Shading Daily Savings"
+      },
+      "operative_temperature": {
+        "name": "Operative Temperature"
+      },
+      "thermal_resistance_r": {
+        "name": "Thermal Resistance R (EMHASS)"
+      },
+      "thermal_capacity_c": {
+        "name": "Thermal Capacity C (EMHASS)"
+      },
+      "thermal_time_constant_tau": {
+        "name": "Thermal Time Constant tau (EMHASS)"
+      },
+      "effective_solar_aperture": {
+        "name": "Effective Solar Aperture (EMHASS)"
       }
     },
     "binary_sensor": {
@@ -356,6 +390,12 @@
       },
       "insufficient_cooling_capacity": {
         "name": "Insufficient HVAC Capacity"
+      },
+      "condensation_mold_risk": {
+        "name": "Condensation & Mold Risk"
+      },
+      "recommend_precool_preheat": {
+        "name": "Pre-Cool / Pre-Heat Recommended"
       }
     }
   },
@@ -371,6 +411,10 @@
     "calculate_cooling_needs": {
       "name": "Calculate Cooling Needs",
       "description": "Calculate thermal power needs, equilibrium temperature, and estimated electrical consumption."
+    },
+    "get_diagnostic_report": {
+      "name": "Get Diagnostic Report",
+      "description": "Return a structured read-only thermal diagnosis (temperatures, comfort, heat balance drivers, recommendations, and EMHASS parameters) for Home Assistant Assist and MCP tools."
     }
   },
   "exceptions": {

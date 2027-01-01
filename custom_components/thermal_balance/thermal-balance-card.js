@@ -28,6 +28,10 @@ const TRANSLATIONS = {
     daily_savings_sensor: 'Daily Shading Savings Sensor',
     rec_open_window_sensor: 'Open Window Recommendation Sensor',
     rec_close_curtains_sensor: 'Close Curtains Recommendation Sensor',
+    operative_temp_label: 'Feels Like (To)',
+    close_cur_rad_rec: 'Radiative overheating from sun-heated glass. Close curtains to lower MRT.',
+    precool_rec: 'Pre-cool recommended before peak tariff',
+    preheat_rec: 'Pre-heat recommended before peak tariff',
     heat_mode: 'Heat Mode',
     cool_mode: 'Cool Mode',
     stable: 'Stable',
@@ -115,6 +119,10 @@ const TRANSLATIONS = {
     daily_savings_sensor: 'Сенсор экономии от штор',
     rec_open_window_sensor: 'Сенсор рекомендации открыть окно',
     rec_close_curtains_sensor: 'Сенсор рекомендации закрыть шторы',
+    operative_temp_label: 'Ощущается (To)',
+    close_cur_rad_rec: 'Радиационный перегрев от горячего стекла: закройте шторы для снижения MRT.',
+    precool_rec: 'Рекомендуется предохлаждение до пикового тарифа',
+    preheat_rec: 'Рекомендуется преднагрев до пикового тарифа',
     heat_mode: 'Режим Обогрева',
     cool_mode: 'Режим Охлаждения',
     stable: 'Баланс',
@@ -199,6 +207,8 @@ const SENSOR_MAP = {
   daily_savings: ['_shading_daily_savings', '_daily_savings'],
   rec_open_window: ['_open_window_recommended', '_recommend_open_window'],
   rec_close_curtains: ['_close_curtains_recommended', '_recommend_close_curtains'],
+  operative_temperature: ['_operative_temperature'],
+  rec_precool_preheat: ['_recommend_precool_preheat', '_precool_preheat_recommended'],
 };
 
 function escapeHtml(str) {
@@ -1332,6 +1342,11 @@ class ThermalBalanceCard extends HTMLElement {
                     <span class="ac-label" id="tb-vrow-wall-lbl"></span>
                     <span class="ac-val" id="tb-vrow-wall-val"></span>
                   </div>
+                  <div class="ac-row" id="tb-vrow-top-row" style="display:none">
+                    <span class="ac-dot" style="background:#38BDF8"></span>
+                    <span class="ac-label" id="tb-vrow-top-lbl"></span>
+                    <span class="ac-val" id="tb-vrow-top-val"></span>
+                  </div>
                   <div class="ac-row">
                     <span class="ac-dot" style="background:#00C896"></span>
                     <span class="ac-label" id="tb-vrow-k-lbl"></span>
@@ -1478,6 +1493,9 @@ class ThermalBalanceCard extends HTMLElement {
       vrowSolarVal: s.querySelector('#tb-vrow-solar-val'),
       vrowWallLbl: s.querySelector('#tb-vrow-wall-lbl'),
       vrowWallVal: s.querySelector('#tb-vrow-wall-val'),
+      vrowTopRow: s.querySelector('#tb-vrow-top-row'),
+      vrowTopLbl: s.querySelector('#tb-vrow-top-lbl'),
+      vrowTopVal: s.querySelector('#tb-vrow-top-val'),
       vrowKLbl: s.querySelector('#tb-vrow-k-lbl'),
       vrowKVal: s.querySelector('#tb-vrow-k-val'),
       vrowInsulLbl: s.querySelector('#tb-vrow-insul-lbl'),
@@ -1592,6 +1610,18 @@ class ThermalBalanceCard extends HTMLElement {
       const recOpenWin = boolRecOpen !== null ? boolRecOpen : Boolean(this._getAttr('heat_gain', 'recommend_open_window'));
       const boolRecClose = this._getBoolState('rec_close_curtains');
       const recCloseCur = boolRecClose !== null ? boolRecClose : Boolean(this._getAttr('heat_gain', 'recommend_close_curtains'));
+      const operativeTemp = this._getState('operative_temperature');
+      const operativeMrt = this._getAttr('operative_temperature', 't_mrt_c');
+      const operativePmv = this._getAttr('operative_temperature', 'pmv');
+      const radOverheat = Boolean(
+        this._getAttr('rec_close_curtains', 'radiative_overheating')
+        || this._getAttr('operative_temperature', 'radiative_overheating')
+      );
+      const tWinSurf = this._getAttr('rec_close_curtains', 't_window_surface_c')
+        ?? this._getAttr('operative_temperature', 't_window_surface_c');
+      const recPrecool = Boolean(this._getBoolState('rec_precool_preheat'));
+      const prbcMode = this._getAttr('rec_precool_preheat', 'mode');
+      const prbcOffset = this._getAttr('rec_precool_preheat', 'recommended_setpoint_offset_c');
       const currencySymbol = escapeHtml(this._getAttr('ac_cost', 'unit_of_measurement') || '₴');
 
       // Curtains & Shading attributes
@@ -1660,7 +1690,16 @@ class ThermalBalanceCard extends HTMLElement {
         adviceHtml += `<div class="advice-banner advice-window"><span>🍃 <b>${escapeHtml(this._t('open_win_rec'))}</b></span></div>`;
       }
       if (recCloseCur) {
-        adviceHtml += `<div class="advice-banner advice-curtains"><span>☀️ <b>${escapeHtml(this._t('close_cur_rec'))}</b></span></div>`;
+        const closeText = (radOverheat && tWinSurf !== null && tWinSurf !== undefined)
+          ? `${this._t('close_cur_rad_rec')} (${this._fmt(tWinSurf, 1)} °C)`
+          : this._t('close_cur_rec');
+        adviceHtml += `<div class="advice-banner advice-curtains"><span>☀️ <b>${escapeHtml(closeText)}</b></span></div>`;
+      }
+      if (recPrecool && prbcMode && prbcMode !== 'idle') {
+        const baseText = prbcMode === 'preheat' ? this._t('preheat_rec') : this._t('precool_rec');
+        const offNum = prbcOffset !== null && prbcOffset !== undefined ? Number(prbcOffset) : 0;
+        const offText = offNum !== 0 ? ` (${offNum > 0 ? '+' : ''}${this._fmt(offNum, 1)} °C)` : '';
+        adviceHtml += `<div class="advice-banner advice-window"><span>⏱ <b>${escapeHtml(baseText + offText)}</b></span></div>`;
       }
       els.adviceContainer.innerHTML = adviceHtml;
 
@@ -1781,6 +1820,19 @@ class ThermalBalanceCard extends HTMLElement {
 
       els.vrowWallLbl.textContent = this._t('walls');
       els.vrowWallVal.textContent = pWall !== null && pWall !== undefined ? (pWall > 0 ? '+' : '') + this._fmt(pWall, 0) + ' W' : '—';
+
+      if (els.vrowTopRow) {
+        if (operativeTemp !== null && operativeTemp !== undefined) {
+          els.vrowTopRow.style.display = 'flex';
+          els.vrowTopLbl.textContent = this._t('operative_temp_label');
+          const mrtPart = (operativeMrt !== null && operativeMrt !== undefined) ? `MRT ${this._fmt(operativeMrt, 1)}°` : '';
+          const pmvPart = (operativePmv !== null && operativePmv !== undefined) ? `PMV ${this._fmt(operativePmv, 2)}` : '';
+          const meta = [mrtPart, pmvPart].filter(Boolean).join(', ');
+          els.vrowTopVal.innerHTML = `${this._fmt(operativeTemp, 1)} °C${meta ? ` <span class="ac-unit">(${escapeHtml(meta)})</span>` : ''}`;
+        } else {
+          els.vrowTopRow.style.display = 'none';
+        }
+      }
 
       els.vrowKLbl.textContent = this._t('k_factor_actual');
       els.vrowKVal.innerHTML = empiricalK !== null ? `${this._fmt(empiricalK, 1)} W/K <span class="ac-unit">${empiricalKDev !== null ? '(' + (empiricalKDev > 0 ? '+' : '') + this._fmt(empiricalKDev, 0) + '%)' : ''}</span>` : '—';

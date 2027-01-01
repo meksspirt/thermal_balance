@@ -7,19 +7,36 @@ import unittest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "custom_components", "thermal_balance")))
 
 from model import (
+    CURTAIN_OPTICAL_SPECS,
     CURTAIN_TYPE_FACTORS,
+    GLAZING_SPECS,
     RoomGeometry,
+    ThermalUKF,
     ThermodynamicInputs,
     calculate_ac_performance,
+    calculate_air_density,
+    calculate_angular_shgc_ratio,
+    calculate_atmospheric_pressure_kpa,
+    calculate_closed_infiltration_ach,
+    calculate_coil_adp_shr,
+    calculate_condensation_mold_risk,
+    calculate_curtain_optical_factors,
     calculate_dew_point,
     calculate_dynamic_k_factor,
     calculate_enthalpy,
     calculate_equilibrium_temperature,
     calculate_humidity_ratio,
+    calculate_integral_k_factor,
+    calculate_inverter_plr_factor,
+    calculate_open_window_ach,
     calculate_required_hvac_power,
+    calculate_sky_lwr_cooling,
     calculate_solar_radiation,
+    calculate_staffell_heating_cop,
     calculate_thermal_balance,
+    calculate_thermal_comfort,
     estimate_solar_irradiance,
+    evaluate_prbc_precool_preheat,
 )
 
 
@@ -172,27 +189,41 @@ class TestThermodynamicModel(unittest.TestCase):
         self.assertEqual(result.direction, "cooling")
 
     def test_curtain_shading_effect(self) -> None:
-        """Test reduction of solar heat gain with curtains closed."""
-        inputs_open = ThermodynamicInputs(
-            t_in=24.0,
-            t_out=30.0,
-            solar_irradiance=700.0,
-            ac_power=0.0,
-            curtains_closed=False,
-        )
-        res_open = calculate_thermal_balance(self.geometry, inputs_open, 3350.0, 370.0)
+        """Test ISO 15099 curtain optical ordering and transmitted vs secondary inward split."""
+        def _calc(closed: bool, ctype: str = "blackout", wind: float = 0.0) -> object:
+            inp = ThermodynamicInputs(
+                t_in=24.0,
+                t_out=30.0,
+                solar_irradiance=700.0,
+                ac_power=0.0,
+                curtains_closed=closed,
+                curtain_type=ctype,
+                has_wind_speed=wind > 0.0,
+                wind_speed_ms=wind,
+            )
+            return calculate_thermal_balance(self.geometry, inp, 3350.0, 370.0)
 
-        inputs_closed = ThermodynamicInputs(
-            t_in=24.0,
-            t_out=30.0,
-            solar_irradiance=700.0,
-            ac_power=0.0,
-            curtains_closed=True,
-            curtain_type="blackout",
-        )
-        res_closed = calculate_thermal_balance(self.geometry, inputs_closed, 3350.0, 370.0)
+        res_open = _calc(False)
+        res_ext = _calc(True, "external")
+        res_ext_wind = _calc(True, "external", wind=6.0)
+        res_light = _calc(True, "blackout_light")
+        res_roller = _calc(True, "roller_gaps")
+        res_dark = _calc(True, "blackout")
 
-        self.assertAlmostEqual(res_closed.p_solar / res_open.p_solar, 0.05 / 0.70, delta=0.01)
+        # ISO 15099 ordering: external < reflective blackout < roller_gaps < dark blackout < open
+        self.assertLess(res_ext.p_solar, res_light.p_solar)
+        self.assertLess(res_light.p_solar, res_roller.p_solar)
+        self.assertLess(res_roller.p_solar, res_dark.p_solar)
+        self.assertLess(res_dark.p_solar, res_open.p_solar)
+
+        # Dark indoor blackout still admits ~39-45% via secondary inward convection/radiation (N_i)
+        self.assertGreater(res_dark.p_solar / res_open.p_solar, 0.55)
+        self.assertLess(res_dark.p_solar / res_open.p_solar, 0.70)
+        self.assertGreater(res_dark.p_solar_secondary_inward, res_dark.p_solar_transmitted)
+
+        # External shutter secondary inward heat decreases with wind speed
+        self.assertLess(res_ext_wind.p_solar, res_ext.p_solar)
+        self.assertIn("blackout_light", CURTAIN_OPTICAL_SPECS)
 
     def test_wind_driven_ventilation(self) -> None:
         """Test increased infiltration when window is open with wind blowing into the window."""
@@ -673,7 +704,14 @@ class TestThermodynamicModel(unittest.TestCase):
         self.assertAlmostEqual(res_base.p_required_hvac - res_gain.p_required_hvac, 120.0, delta=0.1)
 
     def test_external_shutters_preserve_incident_solar(self) -> None:
-        """Test that external shutters (g=0.0) still report non-zero p_solar_incident."""
+        """Test that external shutters block ~97% of solar heat (small N_i residual) and preserve p_solar_incident."""
+        inputs_open = ThermodynamicInputs(
+            t_in=24.0,
+            t_out=30.0,
+            solar_irradiance=700.0,
+            ac_power=0.0,
+            curtains_closed=False,
+        )
         inputs_ext = ThermodynamicInputs(
             t_in=24.0,
             t_out=30.0,
@@ -682,8 +720,10 @@ class TestThermodynamicModel(unittest.TestCase):
             curtains_closed=True,
             curtain_type="external",
         )
+        res_open = calculate_thermal_balance(self.geometry, inputs_open, 3350.0, 370.0)
         res = calculate_thermal_balance(self.geometry, inputs_ext, 3350.0, 370.0)
-        self.assertEqual(res.p_solar, 0.0)
+        self.assertGreater(res.p_solar, 0.0)
+        self.assertLess(res.p_solar, res_open.p_solar * 0.05)
         self.assertGreater(res.p_solar_incident, 1000.0)
 
     def test_erbs_and_cloud_coverage_diffuse_fraction(self) -> None:
@@ -702,7 +742,7 @@ class TestThermodynamicModel(unittest.TestCase):
         self.assertGreater(p_diff, p_dir)
 
     def test_ventilation_stack_effect_isotropic_wind_and_cap(self) -> None:
-        """Test stack effect in winter, isotropic wind when direction missing, and 15 ACH cap."""
+        """Test Larsen & Heiselberg open-window stack, wind angle ordering, isotropic fallback, and 15 ACH cap."""
         inputs_stack = ThermodynamicInputs(
             t_in=20.0,
             t_out=0.0,
@@ -712,40 +752,393 @@ class TestThermodynamicModel(unittest.TestCase):
             has_wind_speed=False,
         )
         res_stack = calculate_thermal_balance(self.geometry, inputs_stack, 3350.0, 370.0)
-        # 1.0 + 0.45 * sqrt(20) ~= 3.01 ACH
-        self.assertGreater(res_stack.ventilation_ach, 2.8)
-        self.assertLess(res_stack.ventilation_ach, 3.2)
+        self.assertGreater(res_stack.ventilation_ach, 1.0)
+        self.assertLess(res_stack.ventilation_ach, 6.0)
 
-        # Wind speed without wind direction uses isotropic 0.35 factor
-        inputs_wind_nodir = ThermodynamicInputs(
-            t_in=20.0,
-            t_out=20.0,
-            solar_irradiance=0.0,
-            ac_power=0.0,
-            window_is_open=True,
-            has_wind_speed=True,
-            has_wind_dir=False,
-            wind_speed_ms=4.0,
-        )
-        res_nodir = calculate_thermal_balance(self.geometry, inputs_wind_nodir, 3350.0, 370.0)
-        # 1.0 + 4.0 * 1.5 * 0.35 = 3.1 ACH
-        self.assertAlmostEqual(res_nodir.ventilation_ach, 3.1, delta=0.05)
+        def _open_ach(wind_dir: float, has_dir: bool = True, speed: float = 4.0) -> float:
+            return calculate_open_window_ach(
+                window_area=self.geometry.window_area,
+                ceiling_height=self.geometry.ceiling_height,
+                volume=self.geometry.volume,
+                delta_t_abs=0.0,
+                wind_speed_ms=speed,
+                has_wind_speed=True,
+                wind_dir_deg=wind_dir,
+                has_wind_dir=has_dir,
+                window_azimuth=180.0,
+            )
+
+        # Directional ordering: windward (0°) > parallel (90°) > leeward (180°)
+        ach_windward = _open_ach(180.0)
+        ach_parallel = _open_ach(90.0)
+        ach_leeward = _open_ach(0.0)
+        self.assertGreater(ach_windward, ach_parallel)
+        self.assertGreater(ach_parallel, ach_leeward)
+
+        # Missing wind direction uses isotropic intermediate multiplier
+        ach_iso = _open_ach(0.0, has_dir=False)
+        self.assertGreater(ach_iso, ach_leeward)
+        self.assertLess(ach_iso, ach_windward)
 
         # Extreme gale wind is capped at 15.0 ACH
-        inputs_gale = ThermodynamicInputs(
-            t_in=20.0,
-            t_out=0.0,
+        ach_gale = _open_ach(180.0, has_dir=True, speed=80.0)
+        self.assertEqual(ach_gale, 15.0)
+
+    def test_dynamic_adp_bf_shr(self) -> None:
+        """Test ADP/BF dynamic SHR: dry hot day approaches 1.0, humid day drops and condenses."""
+        dry_shr, dry_adp, dry_bf, _ = calculate_coil_adp_shr(
+            t_in=28.0, rh_in=20.0, p_cooling_w=1800.0, ac_airflow_m3h=370.0
+        )
+        normal_shr, _, _, _ = calculate_coil_adp_shr(
+            t_in=24.0, rh_in=50.0, p_cooling_w=1800.0, ac_airflow_m3h=370.0
+        )
+        humid_shr, humid_adp, _, _ = calculate_coil_adp_shr(
+            t_in=26.0, rh_in=75.0, p_cooling_w=1800.0, ac_airflow_m3h=370.0
+        )
+        self.assertGreater(dry_bf, 0.08)
+        self.assertLess(dry_bf, 0.28)
+        self.assertEqual(dry_shr, 1.0)
+        self.assertGreater(dry_shr, normal_shr)
+        self.assertGreater(normal_shr, humid_shr)
+        self.assertGreaterEqual(humid_shr, 0.55)
+        self.assertLess(humid_adp, 26.0)
+        self.assertGreaterEqual(dry_adp, 1.0)
+
+    def test_staffell_cop_and_inverter_plr_curve(self) -> None:
+        """Test Staffell (2012) heating COP curve and inverter PLR modulation peaking near 40%."""
+        cop_mild = calculate_staffell_heating_cop(t_in=20.0, t_out=7.0)
+        cop_cold = calculate_staffell_heating_cop(t_in=20.0, t_out=-10.0)
+        self.assertGreater(cop_mild, cop_cold)
+        self.assertGreater(cop_mild, 3.0)
+
+        plf_low = calculate_inverter_plr_factor(0.10)
+        plf_mid = calculate_inverter_plr_factor(0.40)
+        plf_full = calculate_inverter_plr_factor(1.00)
+        self.assertGreater(plf_mid, plf_full)
+        self.assertGreater(plf_mid, plf_low)
+
+        # Real unit check: part-load inverter heating (350W) yields higher COP than full-load (1000W)
+        inp_part = ThermodynamicInputs(
+            t_in=20.0, t_out=2.0, rh_out=50.0, solar_irradiance=0.0, ac_power=350.0, is_heating=True
+        )
+        inp_full = ThermodynamicInputs(
+            t_in=20.0, t_out=2.0, rh_out=50.0, solar_irradiance=0.0, ac_power=1000.0, is_heating=True
+        )
+        perf_part = calculate_ac_performance(inp_part, ac_max_cooling=3350.0, ac_airflow_m3h=370.0)
+        perf_full = calculate_ac_performance(inp_full, ac_max_cooling=3350.0, ac_airflow_m3h=370.0)
+        self.assertGreater(perf_part.cop, perf_full.cop)
+        self.assertGreater(perf_part.plf, perf_full.plf)
+
+    def test_aim2_closed_infiltration(self) -> None:
+        """Test AIM-2 closed-window infiltration scales with wind, stack delta-T, and external exposure."""
+        ach_zero = calculate_closed_infiltration_ach(0.0, 0.0, True, 2.7, 0.25)
+        ach_calm = calculate_closed_infiltration_ach(20.0, 0.0, True, 2.7, 0.25)
+        ach_windy = calculate_closed_infiltration_ach(20.0, 8.0, True, 2.7, 0.25)
+        ach_detached = calculate_closed_infiltration_ach(20.0, 8.0, True, 2.7, 1.0)
+        self.assertEqual(ach_zero, 0.0)
+        self.assertGreater(ach_calm, 0.0)
+        self.assertGreater(ach_windy, ach_calm)
+        self.assertGreater(ach_detached, ach_windy)
+        self.assertLessEqual(ach_detached, 1.5)
+
+    def test_nocturnal_sky_lwr_cooling(self) -> None:
+        """Test nocturnal sky radiative cooling is stronger on clear nights and inactive in daytime."""
+        p_clear, t_sky_clear, q_clear = calculate_sky_lwr_cooling(
+            hlc_closed=10.0, t_out=0.0, rh_out=50.0, cloud_coverage_pct=0.0, wind_speed_ms=1.0
+        )
+        p_cloudy, t_sky_cloudy, q_cloudy = calculate_sky_lwr_cooling(
+            hlc_closed=10.0, t_out=0.0, rh_out=50.0, cloud_coverage_pct=100.0, wind_speed_ms=1.0
+        )
+        self.assertLess(p_clear, p_cloudy)
+        self.assertLess(t_sky_clear, t_sky_cloudy)
+        self.assertGreater(q_clear, q_cloudy)
+        self.assertLess(p_clear, 0.0)
+
+        # Daytime sunny balance has zero LWR cooling
+        inp_day = ThermodynamicInputs(
+            t_in=24.0, t_out=28.0, solar_irradiance=500.0, ac_power=0.0, cloud_coverage_pct=0.0
+        )
+        res_day = calculate_thermal_balance(self.geometry, inp_day, 3350.0, 370.0)
+        self.assertEqual(res_day.p_lwr, 0.0)
+        self.assertIsNone(res_day.t_sky_c)
+
+    def test_adjacent_zone_and_dynamic_internal_power(self) -> None:
+        """Test apartment inter-zone adjacent transfer and dynamic internal power sensor."""
+        detached = RoomGeometry(20.0, 2.7, 3.0, 1.0, 0.3, 1.1)
+        self.assertEqual(detached.hlc_adjacent, 0.0)
+        self.assertGreater(self.geometry.hlc_adjacent, 0.0)
+
+        inp_cold_adj = ThermodynamicInputs(
+            t_in=22.0,
+            t_out=22.0,
             solar_irradiance=0.0,
             ac_power=0.0,
-            window_is_open=True,
-            has_wind_speed=True,
-            has_wind_dir=True,
-            wind_speed_ms=25.0,
-            wind_dir_deg=180.0,
-            window_azimuth=180.0,
+            internal_heat_gain=50.0,
+            internal_power_sensor_w=150.0,
+            has_internal_power_sensor=True,
+            t_adjacent=16.0,
+            has_t_adjacent=True,
         )
-        res_gale = calculate_thermal_balance(self.geometry, inputs_gale, 3350.0, 370.0)
-        self.assertEqual(res_gale.ventilation_ach, 15.0)
+        res_cold = calculate_thermal_balance(self.geometry, inp_cold_adj, 3350.0, 370.0)
+        self.assertEqual(res_cold.p_internal_baseline, 50.0)
+        self.assertEqual(res_cold.p_internal_sensor, 150.0)
+        self.assertEqual(res_cold.p_internal, 200.0)
+        self.assertLess(res_cold.p_adjacent, 0.0)
+
+        inp_warm_adj = ThermodynamicInputs(
+            t_in=22.0,
+            t_out=22.0,
+            solar_irradiance=0.0,
+            ac_power=0.0,
+            t_adjacent=26.0,
+            has_t_adjacent=True,
+        )
+        res_warm = calculate_thermal_balance(self.geometry, inp_warm_adj, 3350.0, 370.0)
+        self.assertGreater(res_warm.p_adjacent, 0.0)
+
+    def test_ukf_2r2c_disturbance_absorption_and_freeze_k(self) -> None:
+        """Test 4-state UKF absorbs unmodeled heat spikes into Q_dist and respects freeze_k."""
+        ukf = ThermalUKF(initial_t_air=21.0, initial_hlc=self.geometry.hlc_theoretical)
+        k_init = ukf.k_est_w_k
+
+        # Simulate sudden unmodeled +500W oven warming T_air faster than model predicts
+        t_air = 21.0
+        for _ in range(15):
+            t_air += 0.12  # rapid air rise without modeled HVAC/solar
+            ukf.step(
+                dt_sec=60.0,
+                t_air_meas=t_air,
+                geometry=self.geometry,
+                t_out=15.0,
+                p_vent_other=0.0,
+                p_solar=0.0,
+                p_internal=0.0,
+                p_hvac_signed=0.0,
+                freeze_k=False,
+            )
+
+        # Q_dist absorbs positive disturbance, T_mass lags behind T_air, K stays close to baseline
+        self.assertGreater(ukf.q_disturbance_w, 100.0)
+        self.assertLess(ukf.t_mass_c, ukf.t_air_c)
+        self.assertAlmostEqual(ukf.k_est_w_k, k_init, delta=1.5)
+
+        # freeze_k holds K completely invariant even during large innovation
+        k_before = ukf.k_est_w_k
+        ukf.step(
+            dt_sec=60.0,
+            t_air_meas=17.0,
+            geometry=self.geometry,
+            t_out=0.0,
+            p_vent_other=0.0,
+            p_solar=0.0,
+            p_internal=0.0,
+            p_hvac_signed=0.0,
+            freeze_k=True,
+            hlc_vent_open=50.0,
+        )
+        self.assertEqual(ukf.k_est_w_k, k_before)
+
+    def test_iso_7730_comfort_and_radiative_overheating(self) -> None:
+        """Test ISO 7730 operative temperature, PMV/PPD, and radiative overheating detection."""
+        comf_ok = calculate_thermal_comfort(
+            t_air=24.0,
+            t_mass=24.0,
+            t_out=24.0,
+            rh_in=50.0,
+            u_window=1.1,
+            window_area=3.0,
+            a_mass=self.geometry.a_mass,
+            p_solar_incident=0.0,
+            p_solar_direct=0.0,
+            curtains_closed=False,
+            curtain_type="roller_gaps",
+            is_heating=False,
+        )
+        self.assertLessEqual(abs(comf_ok.pmv), 0.5)
+        self.assertLessEqual(comf_ok.ppd_pct, 10.0)
+        self.assertEqual(comf_ok.comfort_category, "comfortable")
+        self.assertFalse(comf_ok.radiative_overheating)
+
+        # Strong direct sun on unshaded window raises glass temp, MRT, To, and triggers radiative overheating
+        comf_hot = calculate_thermal_comfort(
+            t_air=24.0,
+            t_mass=24.0,
+            t_out=34.0,
+            rh_in=50.0,
+            u_window=1.1,
+            window_area=4.0,
+            a_mass=self.geometry.a_mass,
+            p_solar_incident=2800.0,
+            p_solar_direct=2000.0,
+            curtains_closed=False,
+            curtain_type="roller_gaps",
+            is_heating=False,
+        )
+        self.assertGreater(comf_hot.t_window_surface_c, 35.0)
+        self.assertGreater(comf_hot.t_mrt_c, comf_hot.t_air_c)
+        self.assertGreater(comf_hot.t_operative_c, comf_hot.t_air_c)
+        self.assertTrue(comf_hot.radiative_overheating)
+
+    def test_prbc_precool_preheat_advisor(self) -> None:
+        """Test PRBC tariff advisor for off-peak pre-heat, pre-cool, and low-tau cutoff."""
+        # Low tau room skips PRBC
+        res_low = evaluate_prbc_precool_preheat(
+            hour_local=4,
+            t_in=21.0,
+            t_out=0.0,
+            t_target=21.0,
+            p_solar=0.0,
+            is_heating=True,
+            tau_hours=2.5,
+            current_rate=1.0,
+            rate_min_24h=1.0,
+            rate_max_24h=4.0,
+        )
+        self.assertFalse(res_low.recommend)
+        self.assertEqual(res_low.mode, "idle")
+
+        # Cheap night tariff in winter -> pre-heat +1.5 C
+        res_heat = evaluate_prbc_precool_preheat(
+            hour_local=3,
+            t_in=21.0,
+            t_out=0.0,
+            t_target=21.0,
+            p_solar=0.0,
+            is_heating=True,
+            tau_hours=20.0,
+            current_rate=2.16,
+            rate_min_24h=2.16,
+            rate_max_24h=4.32,
+        )
+        self.assertTrue(res_heat.recommend)
+        self.assertEqual(res_heat.mode, "preheat")
+        self.assertEqual(res_heat.setpoint_offset_c, 1.5)
+
+        # Cheap morning tariff in summer -> pre-cool -1.5 C
+        res_cool = evaluate_prbc_precool_preheat(
+            hour_local=5,
+            t_in=24.0,
+            t_out=26.0,
+            t_target=24.0,
+            p_solar=0.0,
+            is_heating=False,
+            tau_hours=20.0,
+            current_rate=2.16,
+            rate_min_24h=2.16,
+            rate_max_24h=4.32,
+        )
+        self.assertTrue(res_cool.recommend)
+        self.assertEqual(res_cool.mode, "precool")
+        self.assertEqual(res_cool.setpoint_offset_c, -1.5)
+
+    def test_elevation_pressure_and_air_density(self) -> None:
+        """Test ASHRAE atmospheric pressure and air density altitude correction."""
+        p_sea = calculate_atmospheric_pressure_kpa(0.0)
+        p_high = calculate_atmospheric_pressure_kpa(1525.0)
+        self.assertAlmostEqual(p_sea, 101.325, delta=0.01)
+        self.assertAlmostEqual(p_high, 84.3, delta=0.5)
+
+        rho_sea = calculate_air_density(20.0, 50.0, elevation_m=0.0)
+        rho_high = calculate_air_density(20.0, 50.0, elevation_m=1525.0)
+        self.assertAlmostEqual(rho_sea, 1.20, delta=0.02)
+        self.assertAlmostEqual(rho_high, 1.00, delta=0.03)
+        self.assertLess(rho_high, rho_sea)
+
+    def test_ineichen_perez_elevation_and_horizon_stability(self) -> None:
+        """Test Ineichen-Perez clear-sky irradiance increases with altitude and stays bounded near horizon."""
+        ghi_sea = estimate_solar_irradiance(sun_elevation_deg=50.0, cloud_coverage_pct=0.0, elevation_m=0.0)
+        ghi_high = estimate_solar_irradiance(sun_elevation_deg=50.0, cloud_coverage_pct=0.0, elevation_m=1500.0)
+        self.assertGreater(ghi_high, ghi_sea)
+
+        # Low sun elevations must stay smooth, non-negative, and below extraterrestrial horizontal irradiance
+        for elev in (0.1, 0.5, 1.0, 3.0, 5.0):
+            val = estimate_solar_irradiance(sun_elevation_deg=elev, cloud_coverage_pct=0.0, elevation_m=200.0)
+            self.assertGreaterEqual(val, 0.0)
+            self.assertLess(val, 200.0)
+
+    def test_perez_anisotropic_diffuse_and_angular_shgc(self) -> None:
+        """Test Karlsson & Roos angular SHGC and Perez anisotropic transposition."""
+        self.assertEqual(calculate_angular_shgc_ratio(0.0, 2, 4.0), 1.0)
+        self.assertEqual(calculate_angular_shgc_ratio(90.0, 2, 4.0), 0.0)
+
+        r30 = calculate_angular_shgc_ratio(30.0, 2, 4.0)
+        r60 = calculate_angular_shgc_ratio(60.0, 2, 4.0)
+        r75 = calculate_angular_shgc_ratio(75.0, 2, 4.0)
+        self.assertGreater(r30, r60)
+        self.assertGreater(r60, r75)
+
+        # Double-silver Low-E (p=3, q=1.0) attenuates oblique 60° sun more than standard clear double (p=2, q=4.0)
+        r60_clear = calculate_angular_shgc_ratio(60.0, 2, 4.0)
+        r60_lowe = calculate_angular_shgc_ratio(60.0, 3, 1.0)
+        self.assertLess(r60_lowe, r60_clear)
+        self.assertIn("low_e_triple", GLAZING_SPECS)
+
+        # Perez transposition: sunlit south window receives more sky diffuse than opposite shaded north window
+        _, _, p_diff_south, _, _, _ = calculate_solar_radiation(
+            window_area=3.0,
+            solar_irradiance=700.0,
+            curtain_g_factor=0.70,
+            window_azimuth=180.0,
+            sun_elevation_deg=35.0,
+            sun_azimuth_deg=180.0,
+            has_sun_position=True,
+        )
+        _, _, p_diff_north, _, _, _ = calculate_solar_radiation(
+            window_area=3.0,
+            solar_irradiance=700.0,
+            curtain_g_factor=0.70,
+            window_azimuth=0.0,
+            sun_elevation_deg=35.0,
+            sun_azimuth_deg=180.0,
+            has_sun_position=True,
+        )
+        self.assertGreater(p_diff_south, p_diff_north)
+
+    def test_iso_13788_condensation_and_mold_risk(self) -> None:
+        """Test EN ISO 13788 inner window surface temperature, dew point, and 80% mold risk threshold."""
+        # Cold winter + old window (U=2.8) + high indoor RH (65%) -> condensation risk
+        risk = calculate_condensation_mold_risk(t_in=21.0, t_out=-10.0, rh_in=65.0, u_window=2.8)
+        self.assertTrue(risk.is_at_risk)
+        self.assertTrue(risk.condensation_risk)
+        self.assertTrue(risk.mold_risk)
+        self.assertLessEqual(risk.t_surface_c, risk.dew_point_in_c)
+        self.assertAlmostEqual(risk.f_rsi, 1.0 - 2.8 * 0.13, delta=0.01)
+
+        # Modern triple-glazed window (U=0.8) + mild weather + dry indoor RH (40%) -> safe
+        safe = calculate_condensation_mold_risk(t_in=21.0, t_out=5.0, rh_in=40.0, u_window=0.8)
+        self.assertFalse(safe.is_at_risk)
+        self.assertFalse(safe.condensation_risk)
+        self.assertFalse(safe.mold_risk)
+        self.assertGreater(safe.t_surface_c, safe.dew_point_in_c)
+
+    def test_integral_k_factor_time_scaled_capacity(self) -> None:
+        """Test integral K-factor formulation eliminates 10-min full-mass inertia distortion."""
+        c_air = 18.144
+        c_mass = 800.0
+        dt_hours = 0.5  # 30-min rolling window
+        mass_part = dt_hours / 4.0  # 0.125
+        c_eff = c_air + c_mass * mass_part  # ~118.144 Wh/K
+        hlc_true = 10.0
+
+        # Active heating in winter: dT_env = -20K -> avg P_wall = -200W -> E_wall = -100 Wh
+        # Room warms by +0.5K over 30 min -> E_storage = c_eff * 0.5 = +59.072 Wh
+        # Required HVAC integral: E_hvac = E_storage - E_wall = 159.072 Wh
+        e_hvac = c_eff * 0.5 - (hlc_true * (-20.0) * dt_hours)
+        k_est, p_stor, p_wall = calculate_integral_k_factor(
+            delta_t_in_k=0.5,
+            int_delta_t_env_kh=-20.0 * dt_hours,
+            int_p_solar_wh=0.0,
+            int_p_internal_wh=0.0,
+            int_p_hvac_signed_wh=e_hvac,
+            dt_hours=dt_hours,
+            c_air=c_air,
+            c_mass=c_mass,
+            hlc_theoretical=8.0,
+        )
+        self.assertIsNotNone(k_est)
+        self.assertAlmostEqual(k_est, hlc_true, delta=0.05)
+        self.assertAlmostEqual(p_wall, 200.0, delta=0.5)
+        self.assertAlmostEqual(p_stor, c_eff * 0.5 / dt_hours, delta=0.5)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ from custom_components.thermal_balance.const import (
     CONF_ROOM_AREA,
     DOMAIN,
     SERVICE_CALCULATE_COOLING_NEEDS,
+    SERVICE_GET_DIAGNOSTIC_REPORT,
     SERVICE_RECALIBRATE_K_FACTOR,
     SERVICE_RESET_ACCUMULATORS,
 )
@@ -48,6 +49,7 @@ class TestThermalBalanceServices(unittest.TestCase):
         self.assertIn(SERVICE_RESET_ACCUMULATORS, services)
         self.assertIn(SERVICE_RECALIBRATE_K_FACTOR, services)
         self.assertIn(SERVICE_CALCULATE_COOLING_NEEDS, services)
+        self.assertIn(SERVICE_GET_DIAGNOSTIC_REPORT, services)
 
     def test_invalid_entry_id_raises_service_validation_error(self) -> None:
         """Test that passing an invalid or non-existent entry_id raises ServiceValidationError across all services."""
@@ -55,6 +57,7 @@ class TestThermalBalanceServices(unittest.TestCase):
             SERVICE_RESET_ACCUMULATORS,
             SERVICE_RECALIBRATE_K_FACTOR,
             SERVICE_CALCULATE_COOLING_NEEDS,
+            SERVICE_GET_DIAGNOSTIC_REPORT,
         ]:
             with self.subTest(service=service):
                 with self.assertRaises(ServiceValidationError) as ctx:
@@ -78,6 +81,7 @@ class TestThermalBalanceServices(unittest.TestCase):
             SERVICE_RESET_ACCUMULATORS,
             SERVICE_RECALIBRATE_K_FACTOR,
             SERVICE_CALCULATE_COOLING_NEEDS,
+            SERVICE_GET_DIAGNOSTIC_REPORT,
         ]:
             with self.subTest(service=service):
                 with self.assertRaises(ServiceValidationError) as ctx:
@@ -115,6 +119,31 @@ class TestThermalBalanceServices(unittest.TestCase):
         self.assertIn("estimated_elec_power_w", response)
         self.assertGreater(response["required_power_w"], 0.0)
         self.assertGreater(response["equilibrium_temperature_c"], 34.0)
+        self.assertIn("tau_hours", response)
+        self.assertIn("prbc_mode", response)
+        self.assertIn("recommended_setpoint_offset_c", response)
+
+    def test_get_diagnostic_report_service(self) -> None:
+        """Test read-only get_diagnostic_report service returns structured Assist/MCP JSON."""
+        self.coordinator.t_in_val = 24.0
+        self.coordinator.t_out_val = 30.0
+        self.coordinator.recalculate()
+
+        report = asyncio.run(
+            self.hass.services.async_call(
+                DOMAIN,
+                SERVICE_GET_DIAGNOSTIC_REPORT,
+                {"entry_id": "living_room_entry"},
+            )
+        )
+        self.assertEqual(report["status"], "ok")
+        self.assertIn("summary", report)
+        self.assertIn("temperatures", report)
+        self.assertIn("comfort", report)
+        self.assertIn("heat_balance_w", report)
+        self.assertIn("primary_driver", report)
+        self.assertIn("recommendations", report)
+        self.assertIn("emhass_parameters", report)
 
     def test_reset_accumulators_service(self) -> None:
         """Test reset_accumulators service calls coordinator reset."""

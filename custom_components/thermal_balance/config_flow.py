@@ -17,6 +17,7 @@ from .const import (
     CONF_CURTAIN_TYPE,
     CONF_ELECTRICITY_RATE,
     CONF_EXTERNAL_WALLS_FRACTION,
+    CONF_GLAZING_TYPE,
     CONF_HVAC_MODE,
     CONF_ILLUMINANCE_THRESHOLD,
     CONF_INTERNAL_HEAT_GAIN,
@@ -24,10 +25,12 @@ from .const import (
     CONF_SENSOR_AC_POWER,
     CONF_SENSOR_CLIMATE,
     CONF_SENSOR_ILLUMINANCE,
+    CONF_SENSOR_INTERNAL_POWER,
     CONF_SENSOR_RH_IN,
     CONF_SENSOR_RH_OUT,
     CONF_SENSOR_SOLAR,
     CONF_SENSOR_T_AC_EXIT,
+    CONF_SENSOR_T_ADJACENT,
     CONF_SENSOR_T_IN,
     CONF_SENSOR_T_OUT,
     CONF_SENSOR_WEATHER,
@@ -39,12 +42,14 @@ from .const import (
     CONF_USE_EMPIRICAL_HLC,
     CONF_WINDOW_AREA,
     CONF_WINDOW_AZIMUTH,
+    CURTAIN_TYPES,
     DEFAULT_AC_AIRFLOW,
     DEFAULT_AC_MAX_COOLING,
     DEFAULT_CEILING_HEIGHT,
     DEFAULT_CURTAIN_TYPE,
     DEFAULT_ELECTRICITY_RATE,
     DEFAULT_EXTERNAL_WALLS_FRACTION,
+    DEFAULT_GLAZING_TYPE,
     DEFAULT_HVAC_MODE,
     DEFAULT_ILLUMINANCE_THRESHOLD,
     DEFAULT_INTERNAL_HEAT_GAIN,
@@ -55,6 +60,12 @@ from .const import (
     DEFAULT_WINDOW_AREA,
     DEFAULT_WINDOW_AZIMUTH,
     DOMAIN,
+    GLAZING_TYPES,
+    GLAZING_TYPE_LOW_E_SINGLE,
+    GLAZING_TYPE_LOW_E_TRIPLE,
+    GLAZING_TYPE_SINGLE_CLEAR,
+    GLAZING_TYPE_STANDARD_DOUBLE,
+    GLAZING_TYPE_TINTED,
     HVAC_MODE_AUTO,
     HVAC_MODE_COOLING,
     HVAC_MODE_HEATING,
@@ -78,6 +89,10 @@ def get_geometry_schema(defaults: dict[str, Any]) -> vol.Schema:
         ext_walls_default = "0.50"
     if ext_walls_default == "1.0":
         ext_walls_default = "1.00"
+
+    glazing_type_val = str(defaults.get(CONF_GLAZING_TYPE, DEFAULT_GLAZING_TYPE))
+    if glazing_type_val not in GLAZING_TYPES:
+        glazing_type_val = DEFAULT_GLAZING_TYPE
 
     schema_dict: dict[Any, Any] = {
         vol.Required(
@@ -143,6 +158,21 @@ def get_geometry_schema(defaults: dict[str, Any]) -> vol.Schema:
             )
         ),
         vol.Optional(
+            CONF_GLAZING_TYPE,
+            default=glazing_type_val,
+        ): selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=[
+                    selector.SelectOptionDict(value=GLAZING_TYPE_STANDARD_DOUBLE, label="Standard Double Glazing (g0=0.70)"),
+                    selector.SelectOptionDict(value=GLAZING_TYPE_LOW_E_SINGLE, label="Single-Silver Low-E Double (g0=0.60)"),
+                    selector.SelectOptionDict(value=GLAZING_TYPE_LOW_E_TRIPLE, label="Double-Silver Low-E Triple (g0=0.50)"),
+                    selector.SelectOptionDict(value=GLAZING_TYPE_TINTED, label="Tinted Solar-Control Double (g0=0.50)"),
+                    selector.SelectOptionDict(value=GLAZING_TYPE_SINGLE_CLEAR, label="Single Clear Glass (g0=0.82)"),
+                ],
+                mode=selector.SelectSelectorMode.DROPDOWN,
+            )
+        ),
+        vol.Optional(
             CONF_USE_EMPIRICAL_HLC,
             default=bool(defaults.get(CONF_USE_EMPIRICAL_HLC, DEFAULT_USE_EMPIRICAL_HLC)),
         ): selector.BooleanSelector(),
@@ -165,7 +195,7 @@ def get_equipment_schema(defaults: dict[str, Any]) -> vol.Schema:
         hvac_mode_val = DEFAULT_HVAC_MODE
 
     curtain_type_val = str(defaults.get(CONF_CURTAIN_TYPE, DEFAULT_CURTAIN_TYPE))
-    if curtain_type_val not in ("roller_gaps", "blackout", "standard", "blinds", "external"):
+    if curtain_type_val not in CURTAIN_TYPES:
         curtain_type_val = "roller_gaps"
 
     vol_rate = _safe_float(defaults.get(CONF_ELECTRICITY_RATE), DEFAULT_ELECTRICITY_RATE)
@@ -202,11 +232,12 @@ def get_equipment_schema(defaults: dict[str, Any]) -> vol.Schema:
         vol.Optional(CONF_CURTAIN_TYPE, default=curtain_type_val): selector.SelectSelector(
             selector.SelectSelectorConfig(
                 options=[
-                    selector.SelectOptionDict(value="roller_gaps", label="Indoor Roller Blinds with gaps (blocks 74% heat / 52% total solar)"),
-                    selector.SelectOptionDict(value="blackout", label="Sealed Blackout Curtains (blocks 93% heat / 65% total solar)"),
-                    selector.SelectOptionDict(value="standard", label="Standard Curtains (blocks 71% heat / 50% total solar)"),
-                    selector.SelectOptionDict(value="blinds", label="Light Blinds / Sheers (blocks 50% heat / 35% total solar)"),
-                    selector.SelectOptionDict(value="external", label="External Roller Shutters (blocks 100% heat / 70% total solar)"),
+                    selector.SelectOptionDict(value="external", label="External Roller Shutters (~97% window heat blocked)"),
+                    selector.SelectOptionDict(value="blackout_light", label="Indoor Reflective / Light Blackout (~70% blocked)"),
+                    selector.SelectOptionDict(value="roller_gaps", label="Indoor Roller Blinds with gaps (~50% blocked)"),
+                    selector.SelectOptionDict(value="standard", label="Standard Fabric Curtains (~44% blocked)"),
+                    selector.SelectOptionDict(value="blinds", label="Indoor Venetian Blinds / Sheers (~41% blocked)"),
+                    selector.SelectOptionDict(value="blackout", label="Indoor Dark Blackout Curtains (~39% blocked)"),
                 ],
                 mode=selector.SelectSelectorMode.DROPDOWN,
             )
@@ -294,6 +325,8 @@ def get_sensors_schema(defaults: dict[str, Any]) -> vol.Schema:
         CONF_SENSOR_RH_OUT,
         CONF_SENSOR_WIND_SPEED,
         CONF_SENSOR_WIND_DIRECTION,
+        CONF_SENSOR_INTERNAL_POWER,
+        CONF_SENSOR_T_ADJACENT,
     ):
         val = defaults.get(conf_key)
         if val and isinstance(val, str) and val.strip():
@@ -374,6 +407,8 @@ class ThermalBalanceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_SENSOR_RH_OUT,
                     CONF_SENSOR_WIND_SPEED,
                     CONF_SENSOR_WIND_DIRECTION,
+                    CONF_SENSOR_INTERNAL_POWER,
+                    CONF_SENSOR_T_ADJACENT,
                 ):
                     eid = user_input.get(opt_key)
                     if eid and hass.states.get(eid) is None:
@@ -456,6 +491,8 @@ class ThermalBalanceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_SENSOR_RH_OUT,
                     CONF_SENSOR_WIND_SPEED,
                     CONF_SENSOR_WIND_DIRECTION,
+                    CONF_SENSOR_INTERNAL_POWER,
+                    CONF_SENSOR_T_ADJACENT,
                 ):
                     eid = user_input.get(opt_key)
                     if eid and hass.states.get(eid) is None:
@@ -560,6 +597,8 @@ class ThermalBalanceOptionsFlow(config_entries.OptionsFlow):
                     CONF_SENSOR_RH_OUT,
                     CONF_SENSOR_WIND_SPEED,
                     CONF_SENSOR_WIND_DIRECTION,
+                    CONF_SENSOR_INTERNAL_POWER,
+                    CONF_SENSOR_T_ADJACENT,
                 ):
                     eid = user_input.get(opt_key)
                     if eid and hass.states.get(eid) is None:

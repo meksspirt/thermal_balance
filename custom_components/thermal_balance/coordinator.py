@@ -19,9 +19,11 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    BINARY_SENSOR_CONDENSATION_MOLD_RISK,
     BINARY_SENSOR_INSUFFICIENT_COOLING_CAPACITY,
     BINARY_SENSOR_RECOMMEND_CLOSE_CURTAINS,
     BINARY_SENSOR_RECOMMEND_OPEN_WINDOW,
+    BINARY_SENSOR_RECOMMEND_PRECOOL_PREHEAT,
     CONF_AC_AIRFLOW,
     CONF_AC_MAX_COOLING,
     CONF_CEILING_HEIGHT,
@@ -29,6 +31,7 @@ from .const import (
     CONF_CURTAIN_TYPE,
     CONF_ELECTRICITY_RATE,
     CONF_EXTERNAL_WALLS_FRACTION,
+    CONF_GLAZING_TYPE,
     CONF_HVAC_MODE,
     CONF_ILLUMINANCE_THRESHOLD,
     CONF_INTERNAL_HEAT_GAIN,
@@ -36,10 +39,12 @@ from .const import (
     CONF_SENSOR_AC_POWER,
     CONF_SENSOR_CLIMATE,
     CONF_SENSOR_ILLUMINANCE,
+    CONF_SENSOR_INTERNAL_POWER,
     CONF_SENSOR_RH_IN,
     CONF_SENSOR_RH_OUT,
     CONF_SENSOR_SOLAR,
     CONF_SENSOR_T_AC_EXIT,
+    CONF_SENSOR_T_ADJACENT,
     CONF_SENSOR_T_IN,
     CONF_SENSOR_T_OUT,
     CONF_SENSOR_WEATHER,
@@ -57,6 +62,7 @@ from .const import (
     DEFAULT_CURTAIN_TYPE,
     DEFAULT_ELECTRICITY_RATE,
     DEFAULT_EXTERNAL_WALLS_FRACTION,
+    DEFAULT_GLAZING_TYPE,
     DEFAULT_HVAC_MODE,
     DEFAULT_ILLUMINANCE_THRESHOLD,
     DEFAULT_INTERNAL_HEAT_GAIN,
@@ -76,14 +82,19 @@ from .const import (
     SENSOR_AC_HEAT_OUTPUT,
     SENSOR_AC_THERMAL_ENERGY_TOTAL,
     SENSOR_DAILY_THERMAL_BALANCE,
+    SENSOR_EFFECTIVE_SOLAR_APERTURE,
     SENSOR_EMPIRICAL_K_FACTOR,
     SENSOR_EQUILIBRIUM_TEMPERATURE,
     SENSOR_INSTANT_HEAT_GAIN,
     SENSOR_INSTANT_NET_BALANCE,
     SENSOR_NET_THERMAL_BALANCE,
+    SENSOR_OPERATIVE_TEMPERATURE,
     SENSOR_REQUIRED_AC_POWER,
     SENSOR_SHADING_DAILY_SAVINGS,
     SENSOR_TEMP_CHANGE_RATE,
+    SENSOR_THERMAL_CAPACITY_C,
+    SENSOR_THERMAL_RESISTANCE_R,
+    SENSOR_THERMAL_TIME_CONSTANT_TAU,
     SENSOR_TIME_TO_1DEG,
     SENSOR_TOTAL_HEAT_ABSORBED,
     SENSOR_TOTAL_HEAT_LOST,
@@ -96,6 +107,7 @@ RELOAD_CONFIG_KEYS = {
     CONF_EXTERNAL_WALLS_FRACTION,
     CONF_U_WALL,
     CONF_U_WINDOW,
+    CONF_GLAZING_TYPE,
     CONF_WINDOW_AZIMUTH,
     CONF_USE_EMPIRICAL_HLC,
     CONF_AC_MAX_COOLING,
@@ -115,12 +127,16 @@ RELOAD_CONFIG_KEYS = {
     CONF_SENSOR_RH_OUT,
     CONF_SENSOR_WIND_SPEED,
     CONF_SENSOR_WIND_DIRECTION,
+    CONF_SENSOR_INTERNAL_POWER,
+    CONF_SENSOR_T_ADJACENT,
 }
 from .engine import (
     EngineCycleInputs,
     ThermalEngine,
+    normalize_power_watts,
     normalize_wind_speed,
     parse_cloud_coverage,
+    parse_wind_bearing,
     resolve_curtains_closed,
     resolve_is_heating,
 )
@@ -195,6 +211,8 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.sensor_illuminance: str = options.get(CONF_SENSOR_ILLUMINANCE, data.get(CONF_SENSOR_ILLUMINANCE, ""))
         self.sensor_wind_speed: str = options.get(CONF_SENSOR_WIND_SPEED, data.get(CONF_SENSOR_WIND_SPEED, ""))
         self.sensor_wind_direction: str = options.get(CONF_SENSOR_WIND_DIRECTION, data.get(CONF_SENSOR_WIND_DIRECTION, ""))
+        self.sensor_internal_power: str = options.get(CONF_SENSOR_INTERNAL_POWER, data.get(CONF_SENSOR_INTERNAL_POWER, ""))
+        self.sensor_t_adjacent: str = options.get(CONF_SENSOR_T_ADJACENT, data.get(CONF_SENSOR_T_ADJACENT, ""))
         self.window_azimuth: float = _safe_float(options.get(CONF_WINDOW_AZIMUTH, data.get(CONF_WINDOW_AZIMUTH)), DEFAULT_WINDOW_AZIMUTH)
         self.illuminance_threshold: float = _safe_float(
             options.get(CONF_ILLUMINANCE_THRESHOLD, data.get(CONF_ILLUMINANCE_THRESHOLD)),
@@ -212,6 +230,8 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.currency_symbol: str = str(raw_currency) if raw_currency else hass_currency
 
         self.curtain_type: str = str(options.get(CONF_CURTAIN_TYPE, data.get(CONF_CURTAIN_TYPE, DEFAULT_CURTAIN_TYPE)))
+        self.glazing_type: str = str(options.get(CONF_GLAZING_TYPE, data.get(CONF_GLAZING_TYPE, DEFAULT_GLAZING_TYPE)))
+        self.elevation_m: float = _safe_float(getattr(hass.config, "elevation", 0.0), 0.0)
         self.use_empirical_hlc: bool = bool(options.get(CONF_USE_EMPIRICAL_HLC, data.get(CONF_USE_EMPIRICAL_HLC, DEFAULT_USE_EMPIRICAL_HLC)))
         self.internal_heat_gain: float = _safe_float(
             options.get(CONF_INTERNAL_HEAT_GAIN, data.get(CONF_INTERNAL_HEAT_GAIN)),
@@ -238,6 +258,8 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.curtains_note: str | None = None
         self.wind_speed_ms: float = 0.0
         self.wind_dir_deg: float = 0.0
+        self.internal_power_val: float = 0.0
+        self.t_adjacent_val: float | None = None
         self.dt_dt_c_per_h: float = 0.0
         self.p_storage_w: float = 0.0
         self.p_wall_dynamic_w: float = 0.0
@@ -270,9 +292,16 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             SENSOR_REQUIRED_AC_POWER: 0.0,
             SENSOR_AC_ENERGY_COST: 0.0,
             SENSOR_SHADING_DAILY_SAVINGS: 0.0,
+            SENSOR_OPERATIVE_TEMPERATURE: 20.0,
+            SENSOR_THERMAL_RESISTANCE_R: round(1.0 / max(0.5, self.geometry.hlc_theoretical), 4),
+            SENSOR_THERMAL_CAPACITY_C: round(self.geometry.c_total, 1),
+            SENSOR_THERMAL_TIME_CONSTANT_TAU: round(self.geometry.tau_hours(self.geometry.hlc_theoretical), 1),
+            SENSOR_EFFECTIVE_SOLAR_APERTURE: round(self.geometry.effective_solar_aperture(), 2),
             BINARY_SENSOR_RECOMMEND_OPEN_WINDOW: False,
             BINARY_SENSOR_RECOMMEND_CLOSE_CURTAINS: False,
             BINARY_SENSOR_INSUFFICIENT_COOLING_CAPACITY: False,
+            BINARY_SENSOR_CONDENSATION_MOLD_RISK: False,
+            BINARY_SENSOR_RECOMMEND_PRECOOL_PREHEAT: False,
         }
 
     def check_options_need_reload(self, new_options: dict[str, Any]) -> bool:
@@ -483,6 +512,13 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.use_empirical_hlc and cal.samples_count >= 5:
             cal.hlc_closed = cal.empirical_k_val
 
+        if "ukf_t_mass_c" in stored:
+            t_mass_restored = _safe_float(stored.get("ukf_t_mass_c"), self.t_in_val)
+            q_dist_restored = _safe_float(stored.get("ukf_q_disturbance_w"), 0.0)
+            ukf_k_restored = _safe_float(stored.get("ukf_k_w_k"), cal.empirical_k_val)
+            self.engine.ukf.restore(self.t_in_val, t_mass_restored, ukf_k_restored, q_dist_restored)
+            self.engine._ukf_initialized = True
+
         today_str = dt_util.now().date().isoformat()
         if stored.get("saved_date") == today_str:
             acc.daily_heat_absorbed = _safe_float(stored.get("daily_heat_absorbed"), 0.0)
@@ -512,6 +548,9 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "daily_shading_saved_elec_kwh": acc.daily_shading_saved_elec_kwh,
             "empirical_k_val": cal.empirical_k_val,
             "samples_count": cal.samples_count,
+            "ukf_t_mass_c": self.engine.ukf.t_mass_c,
+            "ukf_k_w_k": self.engine.ukf.k_est_w_k,
+            "ukf_q_disturbance_w": self.engine.ukf.q_disturbance_w,
         }
         await self._store.async_save(payload)
         self._last_storage_save = dt_util.now()
@@ -606,6 +645,16 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Check if wind direction sensor entity ID is configured."""
         return bool(self.sensor_wind_direction and self.sensor_wind_direction.strip().lower() not in ("", "none", "null", "unknown", "unavailable"))
 
+    @property
+    def has_internal_power_sensor(self) -> bool:
+        """Check if dynamic room electrical power sensor entity ID is configured."""
+        return bool(self.sensor_internal_power and self.sensor_internal_power.strip().lower() not in ("", "none", "null", "unknown", "unavailable"))
+
+    @property
+    def has_t_adjacent_sensor(self) -> bool:
+        """Check if adjacent room/corridor temperature sensor entity ID is configured."""
+        return bool(self.sensor_t_adjacent and self.sensor_t_adjacent.strip().lower() not in ("", "none", "null", "unknown", "unavailable"))
+
     async def async_start(self) -> None:
         """Start listening to input state changes, interval timer, and midnight reset."""
         await self.async_load_storage()
@@ -624,6 +673,8 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.sensor_illuminance,
                 self.sensor_wind_speed,
                 self.sensor_wind_direction,
+                self.sensor_internal_power,
+                self.sensor_t_adjacent,
                 self.sensor_climate,
                 "sun.sun",
             ] if entity
@@ -709,6 +760,19 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.has_wind_dir_sensor:
             self.wind_dir_deg = self._get_float_state(self.sensor_wind_direction, 0.0)
 
+        if self.has_internal_power_sensor:
+            state = self.hass.states.get(self.sensor_internal_power)
+            val = self._get_float_state(self.sensor_internal_power, 0.0)
+            unit = state.attributes.get("unit_of_measurement") if state else None
+            self.internal_power_val = normalize_power_watts(val, unit)
+
+        if self.has_t_adjacent_sensor:
+            state = self.hass.states.get(self.sensor_t_adjacent)
+            if state is not None and state.state not in ("unknown", "unavailable"):
+                self.t_adjacent_val = _safe_float(state.state, self.t_in_val)
+            else:
+                self.t_adjacent_val = None
+
     def _get_float_state(self, entity_id: str, default: float) -> float:
         """Extract float value safely from Home Assistant state machine."""
         if not entity_id:
@@ -792,6 +856,12 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.wind_speed_ms = normalize_wind_speed(val, unit)
         elif entity_id == self.sensor_wind_direction:
             self.wind_dir_deg = _safe_float(new_state.state, self.wind_dir_deg)
+        elif entity_id == self.sensor_internal_power:
+            val = _safe_float(new_state.state, 0.0)
+            unit = new_state.attributes.get("unit_of_measurement")
+            self.internal_power_val = normalize_power_watts(val, unit)
+        elif entity_id == self.sensor_t_adjacent:
+            self.t_adjacent_val = _safe_float(new_state.state, self.t_in_val)
 
         self.recalculate()
 
@@ -843,6 +913,11 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             SENSOR_AC_CONDENSATION_RATE: 0.05,
             SENSOR_EMPIRICAL_K_FACTOR: 0.05,
             SENSOR_EQUILIBRIUM_TEMPERATURE: 0.05,
+            SENSOR_OPERATIVE_TEMPERATURE: 0.05,
+            SENSOR_THERMAL_RESISTANCE_R: 0.001,
+            SENSOR_THERMAL_CAPACITY_C: 1.0,
+            SENSOR_THERMAL_TIME_CONSTANT_TAU: 0.1,
+            SENSOR_EFFECTIVE_SOLAR_APERTURE: 0.05,
             SENSOR_TEMP_CHANGE_RATE: 0.02,
         }
 
@@ -866,7 +941,11 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             (SENSOR_INSTANT_HEAT_GAIN, ("window_is_open", "curtains_closed", "curtains_note", "curtain_type", "recommend_open_window", "recommend_close_curtains")),
             (SENSOR_INSTANT_NET_BALANCE, ("is_heating", "hvac_mode")),
             (SENSOR_TIME_TO_1DEG, ("direction",)),
-            (SENSOR_EMPIRICAL_K_FACTOR, ("auto_calibrated", "samples_count", "calibration_mode")),
+            (SENSOR_EMPIRICAL_K_FACTOR, ("auto_calibrated", "samples_count", "calibration_mode", "auto_window_detected")),
+            (BINARY_SENSOR_RECOMMEND_OPEN_WINDOW, ("blocked_by_humidity", "enthalpy_economizer_active")),
+            (BINARY_SENSOR_RECOMMEND_CLOSE_CURTAINS, ("radiative_overheating",)),
+            (BINARY_SENSOR_RECOMMEND_PRECOOL_PREHEAT, ("mode", "recommended_setpoint_offset_c")),
+            (BINARY_SENSOR_CONDENSATION_MOLD_RISK, ("condensation_risk", "mold_risk", "has_rh_in_sensor")),
         )
         for sensor_key, attr_keys in discrete_checks:
             old_sub = old_attrs.get(sensor_key, {})
@@ -905,24 +984,74 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if sun_state.state == "above_horizon" or sun_elevation > 0.0:
                 is_sun_above_horizon = True
 
-        # Solar Irradiance: physical sensor OR clear-sky + weather cloud cover model
+        # Solar Irradiance: physical sensor OR Ineichen-Perez clear-sky + weather cloud cover model
+        # Also extract free weather.* fallbacks for outdoor RH, wind speed, and wind bearing
         cloud_coverage_pct = 0.0
+        effective_rh_out = self.rh_out_val
+        effective_has_rh_out = self.has_rh_out_sensor
+        effective_wind_speed = self.wind_speed_ms
+        effective_has_wind_speed = self.has_wind_speed_sensor
+        effective_wind_dir = self.wind_dir_deg
+        effective_has_wind_dir = self.has_wind_dir_sensor
+
         if self.has_weather_sensor:
             w_state = self.hass.states.get(self.sensor_weather)
             if w_state is not None and w_state.state not in ("unknown", "unavailable"):
-                cloud_coverage_pct = parse_cloud_coverage(str(w_state.state), w_state.attributes)
+                w_attrs = w_state.attributes or {}
+                cloud_coverage_pct = parse_cloud_coverage(str(w_state.state), w_attrs)
 
+                if not effective_has_rh_out and "humidity" in w_attrs and w_attrs["humidity"] is not None:
+                    try:
+                        parsed_rh = float(w_attrs["humidity"])
+                        if 0.0 <= parsed_rh <= 100.0:
+                            effective_rh_out = parsed_rh
+                            effective_has_rh_out = True
+                    except (ValueError, TypeError):
+                        pass
+
+                if not effective_has_wind_speed and "wind_speed" in w_attrs and w_attrs["wind_speed"] is not None:
+                    try:
+                        parsed_ws = float(w_attrs["wind_speed"])
+                        if parsed_ws >= 0.0:
+                            ws_unit = w_attrs.get("wind_speed_unit") or "km/h"
+                            effective_wind_speed = normalize_wind_speed(parsed_ws, str(ws_unit))
+                            effective_has_wind_speed = True
+                    except (ValueError, TypeError):
+                        pass
+
+                if not effective_has_wind_dir and "wind_bearing" in w_attrs:
+                    parsed_wd = parse_wind_bearing(w_attrs.get("wind_bearing"))
+                    if parsed_wd is not None:
+                        effective_wind_dir = parsed_wd
+                        effective_has_wind_dir = True
+
+        day_of_year = now.timetuple().tm_yday
         if not self.has_solar_sensor:
-            self.solar_val = estimate_solar_irradiance(sun_elevation, cloud_coverage_pct)
+            self.solar_val = estimate_solar_irradiance(
+                sun_elevation,
+                cloud_coverage_pct,
+                elevation_m=self.elevation_m,
+                day_of_year=day_of_year,
+            )
         else:
             s_state = self.hass.states.get(self.sensor_solar)
             if s_state is not None and s_state.state not in ("unknown", "unavailable"):
                 try:
                     self.solar_val = max(0.0, float(s_state.state))
                 except (ValueError, TypeError):
-                    self.solar_val = estimate_solar_irradiance(sun_elevation, cloud_coverage_pct)
+                    self.solar_val = estimate_solar_irradiance(
+                        sun_elevation,
+                        cloud_coverage_pct,
+                        elevation_m=self.elevation_m,
+                        day_of_year=day_of_year,
+                    )
             else:
-                self.solar_val = estimate_solar_irradiance(sun_elevation, cloud_coverage_pct)
+                self.solar_val = estimate_solar_irradiance(
+                    sun_elevation,
+                    cloud_coverage_pct,
+                    elevation_m=self.elevation_m,
+                    day_of_year=day_of_year,
+                )
 
         is_daylight = (self.solar_val > 10.0) or is_sun_above_horizon
         self.curtains_closed, self.curtains_note = resolve_curtains_closed(
@@ -965,15 +1094,15 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             t_out=self.t_out_val,
             t_ac_exit=self.t_ac_exit_val,
             rh_in=self.rh_in_val,
-            rh_out=self.rh_out_val,
+            rh_out=effective_rh_out,
             solar_irradiance=self.solar_val,
             ac_power=self.ac_power_val,
             window_is_open=self.window_is_open,
             curtains_closed=self.curtains_closed,
             curtains_note=self.curtains_note,
             curtain_type=self.curtain_type,
-            wind_speed_ms=self.wind_speed_ms,
-            wind_dir_deg=self.wind_dir_deg,
+            wind_speed_ms=effective_wind_speed,
+            wind_dir_deg=effective_wind_dir,
             window_azimuth=self.window_azimuth,
             sun_elevation_deg=sun_elevation,
             sun_azimuth_deg=sun_azimuth,
@@ -983,11 +1112,11 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             illuminance_lux=self.illuminance_val if self.has_illuminance_sensor else None,
             has_window_sensor=self.has_window_sensor,
             has_illuminance_sensor=self.has_illuminance_sensor,
-            has_wind_speed_sensor=self.has_wind_speed_sensor,
-            has_wind_dir_sensor=self.has_wind_dir_sensor,
+            has_wind_speed_sensor=effective_has_wind_speed,
+            has_wind_dir_sensor=effective_has_wind_dir,
             has_t_ac_exit_sensor=self.has_t_ac_exit_sensor,
             has_rh_in_sensor=self.has_rh_in_sensor,
-            has_rh_out_sensor=self.has_rh_out_sensor,
+            has_rh_out_sensor=effective_has_rh_out,
             electricity_rate=self.electricity_rate,
             use_empirical_hlc=self.use_empirical_hlc,
             ac_max_cooling=self.ac_max_cooling,
@@ -995,6 +1124,13 @@ class ThermalBalanceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             internal_heat_gain=self.internal_heat_gain,
             t_comfort_target=t_comfort_target,
             cloud_coverage_pct=cloud_coverage_pct if self.has_weather_sensor else None,
+            elevation_m=self.elevation_m,
+            glazing_type=self.glazing_type,
+            day_of_year=day_of_year,
+            internal_power_sensor_w=self.internal_power_val if self.has_internal_power_sensor else 0.0,
+            has_internal_power_sensor=self.has_internal_power_sensor,
+            t_adjacent=self.t_adjacent_val if self.has_t_adjacent_sensor else None,
+            has_t_adjacent=self.has_t_adjacent_sensor and self.t_adjacent_val is not None,
         )
 
         cycle_output = self.engine.process_cycle(cycle_inputs)
