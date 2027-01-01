@@ -1,7 +1,7 @@
 # 🌡️ Thermal Balance — Home Assistant Custom Component & Premium Card
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/default)
-[![version](https://img.shields.io/badge/version-v3.0.0-blue.svg)](https://github.com/meksspirt/thermal_balance/releases/latest)
+[![version](https://img.shields.io/badge/version-v3.0.1-blue.svg)](https://github.com/meksspirt/thermal_balance/releases/latest)
 [![Tests](https://github.com/meksspirt/thermal_balance/actions/workflows/test.yml/badge.svg)](https://github.com/meksspirt/thermal_balance/actions)
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?repository=https%3A%2F%2Fgithub.com%2Fmeksspirt%2Fthermal_balance&category=Integration)
 

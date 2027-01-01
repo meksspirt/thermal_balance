@@ -1424,6 +1424,7 @@ class ThermalEngine:
                 "ukf_k_w_k": round(self.ukf.k_est_w_k, 2),
                 "q_disturbance_w": round(self.ukf.q_disturbance_w, 1),
                 "t_mass_c": round(self.ukf.t_mass_c, 2),
+                "tau_hours": round(tau_hours, 1),
             },
             SENSOR_OPERATIVE_TEMPERATURE: {
                 "t_air_c": round(inputs.t_in, 1),

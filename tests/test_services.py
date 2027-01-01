@@ -175,6 +175,77 @@ class TestThermalBalanceServices(unittest.TestCase):
 
         self.assertEqual(self.coordinator._k_samples_count, 0)
 
+    def test_frontend_registration_cache_busting(self) -> None:
+        """Test _async_register_frontend appends ?v=<version> to add_extra_js_url only."""
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock, patch
+        import homeassistant.components.http as ha_http
+        import custom_components.thermal_balance as tb_init
+
+        manifest_path = os.path.join(
+            os.path.dirname(tb_init.__file__), "manifest.json"
+        )
+        with open(manifest_path, encoding="utf-8") as f:
+            expected_version = json.load(f)["version"]
+
+        prev_registered = tb_init._FRONTEND_REGISTERED
+        tb_init._FRONTEND_REGISTERED = False
+        try:
+            hass = MockHomeAssistant()
+
+            async def _run_exec(fn, *args):
+                return fn(*args)
+
+            hass.async_add_executor_job = _run_exec
+            hass.http = MagicMock()
+            hass.http.async_register_static_paths = AsyncMock()
+
+            fake_spc = lambda url_path, path, cache_headers: SimpleNamespace(
+                url_path=url_path, path=path, cache_headers=cache_headers
+            )
+            with (
+                patch.object(tb_init, "add_extra_js_url") as mock_add_js,
+                patch.object(ha_http, "StaticPathConfig", fake_spc, create=True),
+            ):
+                asyncio.run(tb_init._async_register_frontend(hass))
+
+            mock_add_js.assert_called_once_with(
+                hass, f"/{DOMAIN}/thermal-balance-card.js?v={expected_version}"
+            )
+            registered_configs = hass.http.async_register_static_paths.call_args[0][0]
+            self.assertEqual(
+                registered_configs[0].url_path, f"/{DOMAIN}/thermal-balance-card.js"
+            )
+            self.assertNotIn("?v=", registered_configs[0].url_path)
+        finally:
+            tb_init._FRONTEND_REGISTERED = prev_registered
+
+    def test_lovelace_card_v301_hooks(self) -> None:
+        """Test Lovelace card source includes v3.0.1 discovery, seasonal, and zoom hooks."""
+        import custom_components.thermal_balance as tb_init
+
+        card_path = os.path.join(
+            os.path.dirname(tb_init.__file__), "thermal-balance-card.js"
+        )
+        with open(card_path, encoding="utf-8") as f:
+            js = f.read()
+
+        for marker in (
+            "_total_heat_lost",
+            "_condensation_mold_risk",
+            "dataZoom",
+            "curtains_note_low_solar",
+            "standby",
+            "infiltration",
+            "wall_mass",
+            "ukf_disturbance",
+            "thermal_tau",
+            "advice-danger",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, js)
+
 
 if __name__ == "__main__":
     unittest.main()

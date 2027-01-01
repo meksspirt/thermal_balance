@@ -1,6 +1,7 @@
 """Thermal Balance Integration for Home Assistant."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import Any
@@ -64,14 +65,25 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
     if _FRONTEND_REGISTERED:
         return
 
-    card_path = os.path.join(os.path.dirname(__file__), "thermal-balance-card.js")
-    echarts_path = os.path.join(os.path.dirname(__file__), "echarts.min.js")
+    base_dir = os.path.dirname(__file__)
+    card_path = os.path.join(base_dir, "thermal-balance-card.js")
+    echarts_path = os.path.join(base_dir, "echarts.min.js")
+    manifest_path = os.path.join(base_dir, "manifest.json")
     url_path = f"/{DOMAIN}/thermal-balance-card.js"
     url_echarts = f"/{DOMAIN}/echarts.min.js"
 
-    # Non-blocking file existence check using executor job
-    card_exists, echarts_exists = await hass.async_add_executor_job(
-        lambda: (os.path.exists(card_path), os.path.exists(echarts_path))
+    def _read_frontend_meta() -> tuple[bool, bool, str]:
+        version = "0"
+        try:
+            with open(manifest_path, encoding="utf-8") as f:
+                version = str(json.load(f).get("version", "0"))
+        except (OSError, ValueError):
+            version = "0"
+        return os.path.exists(card_path), os.path.exists(echarts_path), version
+
+    # Non-blocking file existence & manifest version check using executor job
+    card_exists, echarts_exists, version = await hass.async_add_executor_job(
+        _read_frontend_meta
     )
 
     if card_exists and echarts_exists:
@@ -85,9 +97,10 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
             hass.http.register_static_path(url_path, card_path, cache_headers=False)
             hass.http.register_static_path(url_echarts, echarts_path, cache_headers=False)
 
-        add_extra_js_url(hass, url_path)
+        versioned_url = f"{url_path}?v={version}"
+        add_extra_js_url(hass, versioned_url)
         _FRONTEND_REGISTERED = True
-        _LOGGER.info("Thermal Balance Lovelace card registered at %s", url_path)
+        _LOGGER.info("Thermal Balance Lovelace card registered at %s", versioned_url)
 
 
 RESET_SCHEMA = vol.Schema({

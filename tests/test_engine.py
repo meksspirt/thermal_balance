@@ -806,6 +806,8 @@ class TestThermalEngineCycle(unittest.TestCase):
         self.assertIn("p_env_w", attrs_gain)
         self.assertIn("hlc_w_k", attrs_gain)
         self.assertEqual(attrs_gain["curtains_state"], "Open")
+        self.assertIn(SENSOR_EMPIRICAL_K_FACTOR, output.extra_attributes)
+        self.assertGreater(output.extra_attributes[SENSOR_EMPIRICAL_K_FACTOR]["tau_hours"], 0.0)
 
     def test_radiative_overheating_curtains_and_disturbance_gating(self) -> None:
         """Test radiative overheating triggers curtains and UKF disturbance gates K calibration."""

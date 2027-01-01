@@ -28,10 +28,30 @@ const TRANSLATIONS = {
     daily_savings_sensor: 'Daily Shading Savings Sensor',
     rec_open_window_sensor: 'Open Window Recommendation Sensor',
     rec_close_curtains_sensor: 'Close Curtains Recommendation Sensor',
+    heat_lost_sensor: 'Heat Lost Sensor',
+    condensation_mold_risk_sensor: 'Condensation / Mold Risk Sensor',
     operative_temp_label: 'Feels Like (To)',
     close_cur_rad_rec: 'Radiative overheating from sun-heated glass. Close curtains to lower MRT.',
+    mold_cond_risk_rec: 'Condensation or mold risk on window glass',
     precool_rec: 'Pre-cool recommended before peak tariff',
     preheat_rec: 'Pre-heat recommended before peak tariff',
+    standby: 'Standby',
+    infiltration: 'Infiltration',
+    internal_gain: 'Internal',
+    adjacent_transfer: 'Adjacent',
+    sky_lwr: 'Sky LWR',
+    window_glass: 'Window Glass',
+    wall_mass: 'Wall Mass',
+    inverter_plr: 'Inverter PLR',
+    coil_adp: 'Coil ADP',
+    ukf_disturbance: 'UKF Q_dist',
+    thermal_tau: 'Time Const (τ)',
+    heat_lost: 'Heat Lost',
+    comfort_cold: 'Cold',
+    comfort_cool: 'Cool',
+    comfort_neutral: 'Comfort',
+    comfort_warm: 'Warm',
+    comfort_hot: 'Hot',
     heat_mode: 'Heat Mode',
     cool_mode: 'Cool Mode',
     stable: 'Stable',
@@ -54,6 +74,7 @@ const TRANSLATIONS = {
     curtains_open: 'Open',
     curtains_note_no_sensor: 'Illuminance sensor not configured',
     curtains_note_night: 'Night: auto curtain detection disabled (lux threshold not applied)',
+    curtains_note_low_solar: 'Low outdoor solar irradiance (overcast/twilight): auto curtain detection paused',
     solar: 'Solar',
     walls: 'Walls',
     k_factor_actual: 'K-Factor (Actual)',
@@ -119,10 +140,30 @@ const TRANSLATIONS = {
     daily_savings_sensor: 'Сенсор экономии от штор',
     rec_open_window_sensor: 'Сенсор рекомендации открыть окно',
     rec_close_curtains_sensor: 'Сенсор рекомендации закрыть шторы',
+    heat_lost_sensor: 'Сенсор потерь тепла',
+    condensation_mold_risk_sensor: 'Сенсор риска конденсата / плесени',
     operative_temp_label: 'Ощущается (To)',
     close_cur_rad_rec: 'Радиационный перегрев от горячего стекла: закройте шторы для снижения MRT.',
+    mold_cond_risk_rec: 'Риск конденсата или плесени на стекле',
     precool_rec: 'Рекомендуется предохлаждение до пикового тарифа',
     preheat_rec: 'Рекомендуется преднагрев до пикового тарифа',
+    standby: 'Ожидание',
+    infiltration: 'Инфильтрация',
+    internal_gain: 'Внутренние',
+    adjacent_transfer: 'Смежные',
+    sky_lwr: 'Небо (LWR)',
+    window_glass: 'Стекло окна',
+    wall_mass: 'Масса стен',
+    inverter_plr: 'Нагрузка PLR',
+    coil_adp: 'ADP испар.',
+    ukf_disturbance: 'UKF возм.',
+    thermal_tau: 'Пост. времени (τ)',
+    heat_lost: 'Потери тепла',
+    comfort_cold: 'Холодно',
+    comfort_cool: 'Прохладно',
+    comfort_neutral: 'Комфорт',
+    comfort_warm: 'Тепло',
+    comfort_hot: 'Жарко',
     heat_mode: 'Режим Обогрева',
     cool_mode: 'Режим Охлаждения',
     stable: 'Баланс',
@@ -145,6 +186,7 @@ const TRANSLATIONS = {
     curtains_open: 'Открыты',
     curtains_note_no_sensor: 'Датчик освещенности не настроен',
     curtains_note_night: 'Ночь: автоопределение штор отключено',
+    curtains_note_low_solar: 'Низкая инсоляция (пасмурно/сумерки): автоопределение штор на паузе',
     solar: 'Солнце',
     walls: 'Стены',
     k_factor_actual: 'K-фактор (факт)',
@@ -209,6 +251,8 @@ const SENSOR_MAP = {
   rec_close_curtains: ['_close_curtains_recommended', '_recommend_close_curtains'],
   operative_temperature: ['_operative_temperature'],
   rec_precool_preheat: ['_recommend_precool_preheat', '_precool_preheat_recommended'],
+  heat_lost: ['_total_heat_lost', '_heat_lost'],
+  condensation_mold_risk: ['_condensation_mold_risk'],
 };
 
 function escapeHtml(str) {
@@ -455,6 +499,8 @@ class ThermalBalanceCardEditor extends HTMLElement {
       { key: 'daily_savings', label: this._t('daily_savings_sensor') },
       { key: 'rec_open_window', label: this._t('rec_open_window_sensor') },
       { key: 'rec_close_curtains', label: this._t('rec_close_curtains_sensor') },
+      { key: 'heat_lost', label: this._t('heat_lost_sensor') },
+      { key: 'condensation_mold_risk', label: this._t('condensation_mold_risk_sensor') },
     ];
 
     const sensorEntities = (this._hass && this._hass.states)
@@ -625,6 +671,7 @@ class ThermalBalanceCard extends HTMLElement {
     this._onWindowResize = null;
     this._scaffoldCreated = false;
     this._els = {};
+    this._zoomRange = { start: 0, end: 100 };
   }
 
   static getConfigElement() {
@@ -741,7 +788,21 @@ class ThermalBalanceCard extends HTMLElement {
     const lower = String(note).toLowerCase();
     if (lower.includes('not configured')) return this._t('curtains_note_no_sensor', note);
     if (lower.includes('night')) return this._t('curtains_note_night', note);
+    if (lower.includes('low outdoor solar') || lower.includes('overcast')) {
+      return this._t('curtains_note_low_solar', note);
+    }
     return note;
+  }
+
+  _translateComfortCategory(cat) {
+    if (!cat) return '';
+    const lower = String(cat).toLowerCase();
+    if (lower === 'cold') return this._t('comfort_cold');
+    if (lower === 'cool' || lower === 'slightly_cool') return this._t('comfort_cool');
+    if (lower === 'neutral' || lower === 'comfort') return this._t('comfort_neutral');
+    if (lower === 'warm' || lower === 'slightly_warm') return this._t('comfort_warm');
+    if (lower === 'hot') return this._t('comfort_hot');
+    return '';
   }
 
   /* ─── Helpers for Entity Resolution ─── */
@@ -803,6 +864,9 @@ class ThermalBalanceCard extends HTMLElement {
     if (val === null || val === undefined) return '—';
     const m = Math.round(val);
     if (m === 0 && direction === 'equilibrium') return this._t('stable');
+    if (m >= 600) {
+      return `>${Math.floor(m / 60)}${this._t('hour_short')}`;
+    }
     if (m >= 60) {
       const h = Math.floor(m / 60);
       const rm = m % 60;
@@ -1073,6 +1137,12 @@ class ThermalBalanceCard extends HTMLElement {
           try { this._chart.dispose(); } catch(e){}
         }
         this._chart = echarts.init(currentContainer, null, { renderer: 'canvas' });
+        this._chart.on('datazoom', (ev) => {
+          const src = (ev && Array.isArray(ev.batch) && ev.batch[0]) ? ev.batch[0] : ev;
+          if (src && typeof src.start === 'number' && typeof src.end === 'number') {
+            this._zoomRange = { start: src.start, end: src.end };
+          }
+        });
       }
 
       const numPoints = 288;
@@ -1129,9 +1199,43 @@ class ThermalBalanceCard extends HTMLElement {
         grid: {
           top: 26,
           right: 12,
-          bottom: 22,
+          bottom: 38,
           left: 48,
         },
+        dataZoom: [
+          {
+            type: 'inside',
+            xAxisIndex: 0,
+            filterMode: 'filter',
+            start: this._zoomRange ? this._zoomRange.start : 0,
+            end: this._zoomRange ? this._zoomRange.end : 100,
+          },
+          {
+            type: 'slider',
+            xAxisIndex: 0,
+            filterMode: 'filter',
+            start: this._zoomRange ? this._zoomRange.start : 0,
+            end: this._zoomRange ? this._zoomRange.end : 100,
+            height: 14,
+            bottom: 2,
+            borderColor: 'transparent',
+            backgroundColor: 'rgba(255,255,255,0.04)',
+            fillerColor: 'rgba(77,163,255,0.22)',
+            handleSize: '85%',
+            handleStyle: { color: '#4DA3FF', borderColor: '#4DA3FF' },
+            dataBackground: {
+              lineStyle: { color: '#374151' },
+              areaStyle: { color: 'rgba(55,65,81,0.25)' },
+            },
+            selectedDataBackground: {
+              lineStyle: { color: '#4DA3FF' },
+              areaStyle: { color: 'rgba(77,163,255,0.18)' },
+            },
+            textStyle: { color: '#9CA3AF', fontSize: 9 },
+            showDetail: false,
+            brushSelect: false,
+          }
+        ],
         xAxis: {
           type: 'category',
           boundaryGap: false,
@@ -1296,7 +1400,7 @@ class ThermalBalanceCard extends HTMLElement {
                   <div class="metric-label" id="tb-metric-time-lbl"></div>
                 </div>
                 <div class="metric-block" role="listitem" id="tb-metric-cond-block">
-                  <div class="metric-icon" style="color:#93C5FD" aria-hidden="true">💧</div>
+                  <div class="metric-icon" id="tb-metric-cond-icon" style="color:#93C5FD" aria-hidden="true">💧</div>
                   <div class="metric-val" id="tb-metric-cond-val" style="color:#93C5FD">— <span class="metric-unit">L/h</span></div>
                   <div class="metric-label" id="tb-metric-cond-lbl"></div>
                 </div>
@@ -1341,6 +1445,26 @@ class ThermalBalanceCard extends HTMLElement {
                     <span class="ac-dot" style="background:#8B5CF6"></span>
                     <span class="ac-label" id="tb-vrow-wall-lbl"></span>
                     <span class="ac-val" id="tb-vrow-wall-val"></span>
+                  </div>
+                  <div class="ac-row" id="tb-vrow-internal-row" style="display:none">
+                    <span class="ac-dot" style="background:#F59E0B"></span>
+                    <span class="ac-label" id="tb-vrow-internal-lbl"></span>
+                    <span class="ac-val" id="tb-vrow-internal-val"></span>
+                  </div>
+                  <div class="ac-row" id="tb-vrow-adjacent-row" style="display:none">
+                    <span class="ac-dot" style="background:#A78BFA"></span>
+                    <span class="ac-label" id="tb-vrow-adjacent-lbl"></span>
+                    <span class="ac-val" id="tb-vrow-adjacent-val"></span>
+                  </div>
+                  <div class="ac-row" id="tb-vrow-lwr-row" style="display:none">
+                    <span class="ac-dot" style="background:#60A5FA"></span>
+                    <span class="ac-label" id="tb-vrow-lwr-lbl"></span>
+                    <span class="ac-val" id="tb-vrow-lwr-val"></span>
+                  </div>
+                  <div class="ac-row" id="tb-vrow-glass-row" style="display:none">
+                    <span class="ac-dot" id="tb-vrow-glass-dot" style="background:#38BDF8"></span>
+                    <span class="ac-label" id="tb-vrow-glass-lbl"></span>
+                    <span class="ac-val" id="tb-vrow-glass-val"></span>
                   </div>
                   <div class="ac-row" id="tb-vrow-top-row" style="display:none">
                     <span class="ac-dot" style="background:#38BDF8"></span>
@@ -1414,7 +1538,7 @@ class ThermalBalanceCard extends HTMLElement {
                     <div class="energy-label" id="tb-ecard-cost-lbl"></div>
                   </div>
                   <div class="energy-card" role="listitem">
-                    <div class="energy-icon" style="color:#00C896" aria-hidden="true">🌱</div>
+                    <div class="energy-icon" id="tb-ecard-shading-icon" style="color:#00C896" aria-hidden="true">🌱</div>
                     <div class="energy-val" id="tb-ecard-shading-val" style="color:#00C896">—</div>
                     <div class="energy-unit" id="tb-ecard-shading-unit"></div>
                     <div class="energy-label" id="tb-ecard-shading-lbl"></div>
@@ -1468,6 +1592,7 @@ class ThermalBalanceCard extends HTMLElement {
       metricTimeVal: s.querySelector('#tb-metric-time-val'),
       metricTimeLbl: s.querySelector('#tb-metric-time-lbl'),
       metricCondBlock: s.querySelector('#tb-metric-cond-block'),
+      metricCondIcon: s.querySelector('#tb-metric-cond-icon'),
       metricCondVal: s.querySelector('#tb-metric-cond-val'),
       metricCondLbl: s.querySelector('#tb-metric-cond-lbl'),
 
@@ -1493,6 +1618,19 @@ class ThermalBalanceCard extends HTMLElement {
       vrowSolarVal: s.querySelector('#tb-vrow-solar-val'),
       vrowWallLbl: s.querySelector('#tb-vrow-wall-lbl'),
       vrowWallVal: s.querySelector('#tb-vrow-wall-val'),
+      vrowInternalRow: s.querySelector('#tb-vrow-internal-row'),
+      vrowInternalLbl: s.querySelector('#tb-vrow-internal-lbl'),
+      vrowInternalVal: s.querySelector('#tb-vrow-internal-val'),
+      vrowAdjacentRow: s.querySelector('#tb-vrow-adjacent-row'),
+      vrowAdjacentLbl: s.querySelector('#tb-vrow-adjacent-lbl'),
+      vrowAdjacentVal: s.querySelector('#tb-vrow-adjacent-val'),
+      vrowLwrRow: s.querySelector('#tb-vrow-lwr-row'),
+      vrowLwrLbl: s.querySelector('#tb-vrow-lwr-lbl'),
+      vrowLwrVal: s.querySelector('#tb-vrow-lwr-val'),
+      vrowGlassRow: s.querySelector('#tb-vrow-glass-row'),
+      vrowGlassDot: s.querySelector('#tb-vrow-glass-dot'),
+      vrowGlassLbl: s.querySelector('#tb-vrow-glass-lbl'),
+      vrowGlassVal: s.querySelector('#tb-vrow-glass-val'),
       vrowTopRow: s.querySelector('#tb-vrow-top-row'),
       vrowTopLbl: s.querySelector('#tb-vrow-top-lbl'),
       vrowTopVal: s.querySelector('#tb-vrow-top-val'),
@@ -1525,6 +1663,7 @@ class ThermalBalanceCard extends HTMLElement {
       ecardCostVal: s.querySelector('#tb-ecard-cost-val'),
       ecardCostUnit: s.querySelector('#tb-ecard-cost-unit'),
       ecardCostLbl: s.querySelector('#tb-ecard-cost-lbl'),
+      ecardShadingIcon: s.querySelector('#tb-ecard-shading-icon'),
       ecardShadingVal: s.querySelector('#tb-ecard-shading-val'),
       ecardShadingUnit: s.querySelector('#tb-ecard-shading-unit'),
       ecardShadingLbl: s.querySelector('#tb-ecard-shading-lbl'),
@@ -1574,6 +1713,9 @@ class ThermalBalanceCard extends HTMLElement {
       const heatAbsorbed = this._getState('heat_absorbed');
       const acEnergy = this._getState('ac_energy');
       const condensation = this._getState('condensation_rate');
+      const heatLost = this._getState('heat_lost');
+      const condMoldRisk = Boolean(this._getBoolState('condensation_mold_risk'));
+      const condMoldSurfRh = this._getAttr('condensation_mold_risk', 'surface_rh_pct');
 
       // AC cooling & heating attributes
       const isHeating = Boolean(this._getAttr('ac_cooling', 'is_heating') || this._getAttr('net_balance', 'is_heating'));
@@ -1593,15 +1735,26 @@ class ThermalBalanceCard extends HTMLElement {
       const pVent = this._getAttr('heat_gain', 'p_vent_w') ?? this._getAttr('net_balance', 'p_vent_w');
       const pSolar = this._getAttr('heat_gain', 'p_solar_w');
       const pWall = this._getAttr('heat_gain', 'p_wall_w');
+      const pInternal = this._getAttr('heat_gain', 'p_internal_w');
+      const pAdjacent = this._getAttr('heat_gain', 'p_adjacent_w');
+      const tAdjacent = this._getAttr('heat_gain', 't_adjacent_c');
+      const pLwr = this._getAttr('heat_gain', 'p_lwr_w');
+      const infilACH = this._getAttr('heat_gain', 'infiltration_ach');
       const windowOpen = this._getAttr('heat_gain', 'window_is_open') ?? this._getAttr('net_balance', 'window_is_open');
       const windSpeed = this._getAttr('heat_gain', 'wind_speed_ms');
       const windDir = this._getAttr('heat_gain', 'wind_dir_deg');
       const windACH = this._getAttr('heat_gain', 'ventilation_ach');
 
-      // Empirical K-Factor attributes
+      // Empirical K-Factor & 2R2C/UKF attributes
       const empiricalK = this._getState('empirical_k_factor') ?? this._getAttr('heat_gain', 'hlc_w_k');
       const empiricalKDev = this._getAttr('empirical_k_factor', 'deviation_percent');
       const empiricalKGrade = this._getAttr('empirical_k_factor', 'insulation_grade');
+      const tauHours = this._getAttr('empirical_k_factor', 'tau_hours');
+      const qDist = this._getAttr('empirical_k_factor', 'q_disturbance_w')
+        ?? this._getAttr('operative_temperature', 'q_disturbance_w');
+      const inverterPlr = this._getAttr('ac_cooling', 'inverter_plr');
+      const inverterPlf = this._getAttr('ac_cooling', 'inverter_plf');
+      const coilAdp = this._getAttr('ac_cooling', 'coil_adp_c');
 
       // Cost, Savings & Recommendation states
       const acCost = this._getState('ac_cost');
@@ -1613,12 +1766,16 @@ class ThermalBalanceCard extends HTMLElement {
       const operativeTemp = this._getState('operative_temperature');
       const operativeMrt = this._getAttr('operative_temperature', 't_mrt_c');
       const operativePmv = this._getAttr('operative_temperature', 'pmv');
+      const operativeCat = this._getAttr('operative_temperature', 'comfort_category');
+      const tMass = this._getAttr('operative_temperature', 't_mass_c')
+        ?? this._getAttr('empirical_k_factor', 't_mass_c');
       const radOverheat = Boolean(
         this._getAttr('rec_close_curtains', 'radiative_overheating')
         || this._getAttr('operative_temperature', 'radiative_overheating')
       );
-      const tWinSurf = this._getAttr('rec_close_curtains', 't_window_surface_c')
-        ?? this._getAttr('operative_temperature', 't_window_surface_c');
+      const tWinSurf = this._getAttr('operative_temperature', 't_window_surface_c')
+        ?? this._getAttr('condensation_mold_risk', 'window_surface_temp_c')
+        ?? this._getAttr('rec_close_curtains', 't_window_surface_c');
       const recPrecool = Boolean(this._getBoolState('rec_precool_preheat'));
       const prbcMode = this._getAttr('rec_precool_preheat', 'mode');
       const prbcOffset = this._getAttr('rec_precool_preheat', 'recommended_setpoint_offset_c');
@@ -1641,12 +1798,29 @@ class ThermalBalanceCard extends HTMLElement {
       const dailyColor = this._balanceColor(dailyBal);
       const timeDisplay = this._fmtTime(time1c, direction);
 
-      const ventColor = windowOpen ? (pVent > 20 ? '#FF7A3C' : (pVent < -20 ? '#4DA3FF' : '#00C896')) : '#9CA3AF';
-      const ventValText = !windowOpen ? `${this._t('window_closed')} (0 W)` : (pVent !== null && pVent !== undefined ? (pVent > 0 ? '+' : '') + this._fmt(pVent, 0) + ' W' : '—');
+      const hasClosedInfil = !windowOpen && pVent !== null && pVent !== undefined && Math.abs(pVent) >= 0.5;
+      const ventColor = windowOpen
+        ? (pVent > 20 ? '#FF7A3C' : (pVent < -20 ? '#4DA3FF' : '#00C896'))
+        : (hasClosedInfil ? (pVent > 15 ? '#FF7A3C' : (pVent < -15 ? '#4DA3FF' : '#9CA3AF')) : '#9CA3AF');
+      const ventLblText = hasClosedInfil ? this._t('infiltration') : this._t('ventilation');
+      const ventSign = (pVent !== null && pVent !== undefined && pVent > 0) ? '+' : '';
+      const ventPlainText = windowOpen
+        ? (pVent !== null && pVent !== undefined ? `${ventSign}${this._fmt(pVent, 0)} W` : '—')
+        : (hasClosedInfil
+          ? `${ventSign}${this._fmt(pVent, 0)} W${infilACH !== null && infilACH > 0 ? ` (${this._fmt(infilACH, 2)} ACH)` : ''}`
+          : `${this._t('window_closed')} (0 W)`);
+      const ventValHtml = windowOpen
+        ? escapeHtml(ventPlainText)
+        : (hasClosedInfil
+          ? `${ventSign}${this._fmt(pVent, 0)} W${infilACH !== null && infilACH > 0 ? ` <span class="ac-unit">(${this._fmt(infilACH, 2)} ACH)</span>` : ''}`
+          : escapeHtml(`${this._t('window_closed')} (0 W)`));
 
       const modeBadge = isHeating ? `🔥 ${this._t('heat_mode')}` : `❄️ ${this._t('cool_mode')}`;
-      const copText = cop !== null ? `COP ${this._fmt(cop, 2)}` : '';
-      const shrText = (!isHeating && shr !== null) ? `SHR ${this._fmt(shr, 0)}%` : '';
+      const isStandby = (acCooling === null || acCooling <= 0) && (cop === null || cop <= 0);
+      const copText = isStandby
+        ? this._t('standby')
+        : (cop !== null && cop > 0 ? `COP ${this._fmt(cop, 2)}` : '');
+      const shrText = (!isHeating && !isStandby && shr !== null) ? `SHR ${this._fmt(shr, 0)}%` : '';
       const ventHeaderBadge = windowOpen ? (pVent !== null ? (pVent >= 0 ? `🪟 +${Math.round(pVent)}W` : `🪟 ${Math.round(pVent)}W`) : `🪟 ${this._t('window_open')}`) : `🪟 ${this._t('window_closed')}`;
       const subtitle = [modeBadge, copText, shrText, ventHeaderBadge].filter(Boolean).join(' · ');
 
@@ -1668,17 +1842,37 @@ class ThermalBalanceCard extends HTMLElement {
         { label: this._t('airflow'), value: airflow, unit: 'm³/h', dec: 0, color: '#00C896' },
         { label: this._t('dew_point_in'), value: dewIn, unit: '°C', dec: 1, color: '#4DA3FF' },
         { label: this._t('dew_point_out'), value: dewOut, unit: '°C', dec: 1, color: '#4DA3FF' },
+        ...(tMass !== null && tMass !== undefined ? [{ label: this._t('wall_mass'), value: tMass, unit: '°C', dec: 1, color: '#A78BFA' }] : []),
+        ...(inverterPlr !== null && inverterPlr !== undefined ? [{
+          label: this._t('inverter_plr'),
+          text: `${Math.round(Number(inverterPlr) * 100)}%`,
+          unit: (inverterPlf !== null && inverterPlf !== undefined) ? `×${this._fmt(inverterPlf, 2)}` : '',
+          color: '#F59E0B',
+        }] : []),
+        ...(!isHeating && coilAdp !== null && coilAdp !== undefined ? [{ label: this._t('coil_adp'), value: coilAdp, unit: '°C', dec: 1, color: '#60A5FA' }] : []),
+        ...(qDist !== null && qDist !== undefined ? [{
+          label: this._t('ukf_disturbance'),
+          text: `${qDist > 0 ? '+' : ''}${this._fmt(qDist, 0)}`,
+          unit: 'W',
+          color: '#00C896',
+        }] : []),
+        ...(tauHours !== null && tauHours !== undefined ? [{ label: this._t('thermal_tau'), value: tauHours, unit: this._t('hour_short'), dec: 1, color: '#38BDF8' }] : []),
       ];
 
       // Fetch history asynchronously
       this._fetchHistory();
 
-      const acRowsHtml = acRows.map(r => `
+      const acRowsHtml = acRows.map(r => {
+        const hasVal = r.text !== undefined ? Boolean(r.text) : (r.value !== null && r.value !== undefined);
+        const valStr = r.text !== undefined ? escapeHtml(r.text) : (hasVal ? this._fmt(r.value, r.dec) : '—');
+        const unitStr = (hasVal && r.unit) ? escapeHtml(r.unit) : '';
+        return `
         <div class="ac-row">
           <span class="ac-dot" style="background:${r.color}"></span>
           <span class="ac-label">${escapeHtml(r.label)}</span>
-          <span class="ac-val">${r.value !== null && r.value !== undefined ? this._fmt(r.value, r.dec) : '—'} <span class="ac-unit">${r.value !== null && r.value !== undefined ? escapeHtml(r.unit) : ''}</span></span>
-        </div>`).join('');
+          <span class="ac-val">${valStr}${unitStr ? ` <span class="ac-unit">${unitStr}</span>` : ''}</span>
+        </div>`;
+      }).join('');
 
       // Targeted DOM updates (no innerHTML wipe!)
       const els = this._els;
@@ -1700,6 +1894,13 @@ class ThermalBalanceCard extends HTMLElement {
         const offNum = prbcOffset !== null && prbcOffset !== undefined ? Number(prbcOffset) : 0;
         const offText = offNum !== 0 ? ` (${offNum > 0 ? '+' : ''}${this._fmt(offNum, 1)} °C)` : '';
         adviceHtml += `<div class="advice-banner advice-window"><span>⏱ <b>${escapeHtml(baseText + offText)}</b></span></div>`;
+      }
+      if (condMoldRisk) {
+        const riskParts = [];
+        if (tWinSurf !== null && tWinSurf !== undefined) riskParts.push(`${this._fmt(tWinSurf, 1)} °C`);
+        if (condMoldSurfRh !== null && condMoldSurfRh !== undefined) riskParts.push(`${this._fmt(condMoldSurfRh, 0)}% RH`);
+        const riskMeta = riskParts.length ? ` (${riskParts.join(', ')})` : '';
+        adviceHtml += `<div class="advice-banner advice-danger"><span>⚠ <b>${escapeHtml(this._t('mold_cond_risk_rec') + riskMeta)}</b></span></div>`;
       }
       els.adviceContainer.innerHTML = adviceHtml;
 
@@ -1750,11 +1951,17 @@ class ThermalBalanceCard extends HTMLElement {
         els.metricNetBlock.setAttribute('aria-label', `${this._t('net_balance')}: ${netBalance !== null ? (netBalance > 0 ? '+' : '') + this._fmt(netBalance, 0) : '—'} W`);
       }
 
-      els.metricVentVal.innerHTML = `${pVent !== null && pVent !== undefined && windowOpen ? (pVent > 0 ? '+' : '') + this._fmt(pVent, 0) : (windowOpen ? '0' : 'Off')} <span class="metric-unit">${windowOpen ? 'W' : ''}</span>`;
+      if (windowOpen) {
+        els.metricVentVal.innerHTML = `${pVent !== null && pVent !== undefined ? `${ventSign}${this._fmt(pVent, 0)}` : '0'} <span class="metric-unit">W</span>`;
+      } else if (hasClosedInfil) {
+        els.metricVentVal.innerHTML = `${ventSign}${this._fmt(pVent, 0)} <span class="metric-unit">W</span>`;
+      } else {
+        els.metricVentVal.innerHTML = pVent !== null && pVent !== undefined ? `0 <span class="metric-unit">W</span>` : 'Off';
+      }
       els.metricVentVal.style.color = ventColor;
-      els.metricVentLbl.textContent = this._t('ventilation');
+      els.metricVentLbl.textContent = ventLblText;
       if (els.metricVentBlock) {
-        els.metricVentBlock.setAttribute('aria-label', `${this._t('ventilation')}: ${windowOpen ? this._t('window_open') : this._t('window_closed')}, ${ventValText}`);
+        els.metricVentBlock.setAttribute('aria-label', `${ventLblText}: ${ventPlainText}`);
       }
 
       els.metricTimeIcon.textContent = dirInfo.sym;
@@ -1764,10 +1971,34 @@ class ThermalBalanceCard extends HTMLElement {
         els.metricTimeBlock.setAttribute('aria-label', `${this._t('to_1c')}: ${timeDisplay}`);
       }
 
-      els.metricCondVal.innerHTML = `${condensation !== null ? this._fmt(condensation, 2) : '—'} <span class="metric-unit">L/h</span>`;
-      els.metricCondLbl.textContent = this._t('condensation');
-      if (els.metricCondBlock) {
-        els.metricCondBlock.setAttribute('aria-label', `${this._t('condensation')}: ${condensation !== null ? this._fmt(condensation, 2) : '—'} L/h`);
+      if (isHeating && operativeTemp !== null && operativeTemp !== undefined) {
+        const catLower = String(operativeCat || '').toLowerCase();
+        const opColor = (catLower === 'neutral' || catLower === 'comfort')
+          ? '#00C896'
+          : ((catLower === 'warm' || catLower === 'slightly_warm' || catLower === 'hot') ? '#FF7A3C' : '#60A5FA');
+        const comfortLabel = this._translateComfortCategory(operativeCat);
+        const opLabel = comfortLabel ? `To · ${comfortLabel}` : this._t('operative_temp_label');
+        if (els.metricCondIcon) {
+          els.metricCondIcon.textContent = '🌡';
+          els.metricCondIcon.style.color = opColor;
+        }
+        els.metricCondVal.innerHTML = `${this._fmt(operativeTemp, 1)} <span class="metric-unit">°C</span>`;
+        els.metricCondVal.style.color = opColor;
+        els.metricCondLbl.textContent = opLabel;
+        if (els.metricCondBlock) {
+          els.metricCondBlock.setAttribute('aria-label', `${opLabel}: ${this._fmt(operativeTemp, 1)} °C`);
+        }
+      } else {
+        if (els.metricCondIcon) {
+          els.metricCondIcon.textContent = '💧';
+          els.metricCondIcon.style.color = '#93C5FD';
+        }
+        els.metricCondVal.innerHTML = `${condensation !== null ? this._fmt(condensation, 2) : '—'} <span class="metric-unit">L/h</span>`;
+        els.metricCondVal.style.color = '#93C5FD';
+        els.metricCondLbl.textContent = this._t('condensation');
+        if (els.metricCondBlock) {
+          els.metricCondBlock.setAttribute('aria-label', `${this._t('condensation')}: ${condensation !== null ? this._fmt(condensation, 2) : '—'} L/h`);
+        }
       }
 
       // Ventilation & Sources Section
@@ -1778,8 +2009,8 @@ class ThermalBalanceCard extends HTMLElement {
       els.vrowWinVal.style.color = windowOpen ? '#FF7A3C' : '#00C896';
 
       els.vrowVentDot.style.background = ventColor;
-      els.vrowVentLbl.textContent = this._t('ventilation');
-      els.vrowVentVal.textContent = ventValText;
+      els.vrowVentLbl.textContent = ventLblText;
+      els.vrowVentVal.innerHTML = ventValHtml;
       els.vrowVentVal.style.color = ventColor;
 
       if (windSpeed !== null && windSpeed !== undefined) {
@@ -1799,10 +2030,13 @@ class ThermalBalanceCard extends HTMLElement {
       }
 
       if (curtainsState !== null && curtainsState !== undefined) {
+        const curtainColor = isHeating
+          ? (curtainsClosed ? '#9CA3AF' : '#00C896')
+          : (curtainsClosed ? '#8B5CF6' : '#FF7A3C');
         els.vrowCurtainsRow.style.display = 'flex';
-        els.vrowCurtainsDot.style.background = curtainsClosed ? '#8B5CF6' : '#FF7A3C';
+        els.vrowCurtainsDot.style.background = curtainColor;
         els.vrowCurtainsLbl.textContent = this._t('curtains');
-        els.vrowCurtainsVal.style.color = curtainsClosed ? '#8B5CF6' : '#FF7A3C';
+        els.vrowCurtainsVal.style.color = curtainColor;
         els.vrowCurtainsVal.innerHTML = `${curtainsClosed ? `${this._t('curtains_closed')} (-${curtainReducePct}%)` : this._t('curtains_open')} ${illuminanceLux !== null && illuminanceLux !== undefined ? '<span class="ac-unit">(' + Math.round(illuminanceLux) + ' lx)</span>' : ''}`;
         if (curtainsNote) {
           els.vrowCurtainsNote.style.display = 'block';
@@ -1820,6 +2054,52 @@ class ThermalBalanceCard extends HTMLElement {
 
       els.vrowWallLbl.textContent = this._t('walls');
       els.vrowWallVal.textContent = pWall !== null && pWall !== undefined ? (pWall > 0 ? '+' : '') + this._fmt(pWall, 0) + ' W' : '—';
+
+      if (els.vrowInternalRow) {
+        if (pInternal !== null && pInternal !== undefined && Math.abs(pInternal) >= 0.5) {
+          els.vrowInternalRow.style.display = 'flex';
+          els.vrowInternalLbl.textContent = this._t('internal_gain');
+          els.vrowInternalVal.textContent = `${pInternal > 0 ? '+' : ''}${this._fmt(pInternal, 0)} W`;
+        } else {
+          els.vrowInternalRow.style.display = 'none';
+        }
+      }
+
+      if (els.vrowAdjacentRow) {
+        const showAdj = (tAdjacent !== null && tAdjacent !== undefined)
+          || (pAdjacent !== null && pAdjacent !== undefined && Math.abs(pAdjacent) >= 0.5);
+        if (showAdj) {
+          els.vrowAdjacentRow.style.display = 'flex';
+          els.vrowAdjacentLbl.textContent = this._t('adjacent_transfer');
+          const adjValText = pAdjacent !== null && pAdjacent !== undefined ? `${pAdjacent > 0 ? '+' : ''}${this._fmt(pAdjacent, 0)} W` : '—';
+          const adjMeta = (tAdjacent !== null && tAdjacent !== undefined) ? ` <span class="ac-unit">(${this._fmt(tAdjacent, 1)}°C)</span>` : '';
+          els.vrowAdjacentVal.innerHTML = `${escapeHtml(adjValText)}${adjMeta}`;
+        } else {
+          els.vrowAdjacentRow.style.display = 'none';
+        }
+      }
+
+      if (els.vrowLwrRow) {
+        if (pLwr !== null && pLwr !== undefined && Math.abs(pLwr) >= 0.5) {
+          els.vrowLwrRow.style.display = 'flex';
+          els.vrowLwrLbl.textContent = this._t('sky_lwr');
+          els.vrowLwrVal.textContent = `${pLwr > 0 ? '+' : ''}${this._fmt(pLwr, 0)} W`;
+        } else {
+          els.vrowLwrRow.style.display = 'none';
+        }
+      }
+
+      if (els.vrowGlassRow) {
+        if (tWinSurf !== null && tWinSurf !== undefined) {
+          els.vrowGlassRow.style.display = 'flex';
+          els.vrowGlassDot.style.background = condMoldRisk ? '#F87171' : '#38BDF8';
+          els.vrowGlassLbl.textContent = this._t('window_glass');
+          els.vrowGlassVal.style.color = condMoldRisk ? '#FCA5A5' : '';
+          els.vrowGlassVal.textContent = `${this._fmt(tWinSurf, 1)} °C`;
+        } else {
+          els.vrowGlassRow.style.display = 'none';
+        }
+      }
 
       if (els.vrowTopRow) {
         if (operativeTemp !== null && operativeTemp !== undefined) {
@@ -1877,9 +2157,25 @@ class ThermalBalanceCard extends HTMLElement {
       els.ecardCostUnit.textContent = currencySymbol;
       els.ecardCostLbl.textContent = this._t('ac_cost');
 
-      els.ecardShadingVal.textContent = dailySavings !== null ? this._fmt(dailySavings, 2) : '—';
-      els.ecardShadingUnit.textContent = `${currencySymbol}${this._t('per_day')}`;
-      els.ecardShadingLbl.textContent = this._t('shading_savings');
+      if (isHeating && heatLost !== null && heatLost !== undefined) {
+        if (els.ecardShadingIcon) {
+          els.ecardShadingIcon.textContent = '❄';
+          els.ecardShadingIcon.style.color = '#4DA3FF';
+        }
+        els.ecardShadingVal.textContent = this._fmt(heatLost, 1);
+        els.ecardShadingVal.style.color = '#4DA3FF';
+        els.ecardShadingUnit.textContent = 'kWh';
+        els.ecardShadingLbl.textContent = this._t('heat_lost');
+      } else {
+        if (els.ecardShadingIcon) {
+          els.ecardShadingIcon.textContent = '🌱';
+          els.ecardShadingIcon.style.color = '#00C896';
+        }
+        els.ecardShadingVal.textContent = dailySavings !== null ? this._fmt(dailySavings, 2) : '—';
+        els.ecardShadingVal.style.color = '#00C896';
+        els.ecardShadingUnit.textContent = `${currencySymbol}${this._t('per_day')}`;
+        els.ecardShadingLbl.textContent = this._t('shading_savings');
+      }
 
       // ECharts Update without canvas destruction
       this._initEChart(isHeating);
@@ -1988,6 +2284,11 @@ class ThermalBalanceCard extends HTMLElement {
         background: rgba(255, 122, 60, 0.15);
         border: 1px solid rgba(255, 122, 60, 0.4);
         color: #FF8F56;
+      }
+      .advice-danger {
+        background: rgba(248, 113, 113, 0.14);
+        border: 1px solid rgba(248, 113, 113, 0.45);
+        color: #FCA5A5;
       }
       .card-layout {
         display: grid;
